@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hydra",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "DEFAULT_LOCALE": "id"
+  }
+}
