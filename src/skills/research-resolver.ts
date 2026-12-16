@@ -91,8 +91,8 @@ export async function resolveResearchTarget(
       error: 'Format: /research <aset>. Contoh: /research BBCA.JK, /research USDIDR, /research kaspa, /research AAPL',
     };
   }
-  if (query.length > 80) {
-    return { error: 'Query terlalu panjang (maks 80 karakter).' };
+  if (query.length > 500) {
+    return { error: 'Query terlalu panjang (maks 500 karakter).' };
   }
   const upper = query.toUpperCase();
   const lower = query.toLowerCase();
