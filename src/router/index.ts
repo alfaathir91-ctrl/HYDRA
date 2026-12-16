@@ -4,7 +4,7 @@ import type { TelegramClient } from '../telegram/client';
 import { PERMISSIONS } from '../auth/permissions';
 import type { Permission } from '../auth/permissions';
 import { escapeHtml } from '../telegram/format';
-import { OpenRouterGateway, GeminiGateway, GroqGateway } from '../llm/gateway';
+import { GeminiGateway, GroqGateway } from '../llm/gateway';
 import type { LlmGateway } from '../llm/gateway';
 
 import { getUserByTelegramId, listPermissions, touchLastSeen, upsertOwner } from '../db/repositories/users';
@@ -251,11 +251,10 @@ async function respondWithDiscuss(
   query: string,
 ): Promise<string> {
   const candidates: LlmGateway[] = [];
-  if (env.OPENROUTER_API_KEY) candidates.push(new OpenRouterGateway(env.OPENROUTER_API_KEY));
   if (env.GROQ_API_KEY) candidates.push(new GroqGateway(env.GROQ_API_KEY));
   if (env.GEMINI_API_KEY) candidates.push(new GeminiGateway(env.GEMINI_API_KEY));
   if (candidates.length === 0) {
-    return 'Mode discuss memerlukan LLM (OpenRouter atau Gemini) yang belum dikonfigurasi. Gunakan /research, /news, /ta untuk data riset.';
+    return 'Mode discuss memerlukan LLM (Groq atau Gemini) yang belum dikonfigurasi. Gunakan /research, /news, /ta untuk data riset.';
   }
   const question = query.trim() || 'Halo, apa yang bisa kamu diskusikan?';
   const systemPrompt =
