@@ -16,7 +16,7 @@ export class GeminiGateway implements LlmGateway {
   constructor(public readonly apiKey: string) {}
 
   route(task: 'intent' | 'synthesis' | 'repair'): ModelRoute {
-    return { model: 'gemini-1.5-flash', provider: 'gemini' };
+    return { model: 'gemini-2.0-flash', provider: 'gemini' };
   }
 
   async complete(route: ModelRoute, req: LlmRequest): Promise<LlmResult> {
