@@ -4,7 +4,8 @@ import type { TelegramClient } from '../telegram/client';
 import { PERMISSIONS } from '../auth/permissions';
 import type { Permission } from '../auth/permissions';
 import { escapeHtml } from '../telegram/format';
-import { createLlmGatewayFromEnv } from '../llm/gateway';
+import { OpenRouterGateway, GeminiGateway } from '../llm/gateway';
+import type { LlmGateway } from '../llm/gateway';
 
 import { getUserByTelegramId, listPermissions, touchLastSeen, upsertOwner } from '../db/repositories/users';
 import { ensureChat, claimUpdate, markMessage } from '../db/repositories/messages';
@@ -249,8 +250,10 @@ async function respondWithDiscuss(
   env: Env,
   query: string,
 ): Promise<string> {
-  const gateway = createLlmGatewayFromEnv(env);
-  if (!gateway) {
+  const candidates: LlmGateway[] = [];
+  if (env.OPENROUTER_API_KEY) candidates.push(new OpenRouterGateway(env.OPENROUTER_API_KEY));
+  if (env.GEMINI_API_KEY) candidates.push(new GeminiGateway(env.GEMINI_API_KEY));
+  if (candidates.length === 0) {
     return 'Mode discuss memerlukan LLM (OpenRouter atau Gemini) yang belum dikonfigurasi. Gunakan /research, /news, /ta untuk data riset.';
   }
   const question = query.trim() || 'Halo, apa yang bisa kamu diskusikan?';
@@ -262,17 +265,21 @@ async function respondWithDiscuss(
       { role: 'user', content: question },
     ],
   };
-  try {
-    const route = gateway.route('synthesis');
-    const result = await gateway.complete(route, llmReq);
-    let text = result.text.trim();
-    if (!/bukan nasihat keuangan/i.test(text)) {
-      text += '\n\nBatas: riset informasi, bukan nasihat keuangan.';
+  let lastError: string | undefined;
+  for (const gateway of candidates) {
+    try {
+      const route = gateway.route('synthesis');
+      const result = await gateway.complete(route, llmReq);
+      let text = result.text.trim();
+      if (!/bukan nasihat keuangan/i.test(text)) {
+        text += '\n\nBatas: riset informasi, bukan nasihat keuangan.';
+      }
+      return `💬 Diskusi: ${escapeHtml(text)}`;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'unknown';
     }
-    return `💬 Diskusi: ${escapeHtml(text)}`;
-  } catch (err) {
-    return `❌ Gagal menjawab pertanyaan (LLM error): ${escapeHtml(err instanceof Error ? err.message : 'unknown')}`;
   }
+  return `❌ Gagal menjawab pertanyaan (LLM error): ${escapeHtml(lastError ?? 'unknown')}`;
 }
 
 function renderResearchTemplate(factSheet: FactSheet): string {
