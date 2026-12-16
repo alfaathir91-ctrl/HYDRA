@@ -29,7 +29,7 @@ export class OpenRouterGateway implements LlmGateway {
   }
 
   async complete(route: ModelRoute, req: LlmRequest): Promise<LlmResult> {
-    const url = 'https://openrouter.ai/v1/chat/completions';
+    const url = 'https://openrouter.ai/api/v1/chat/completions';
     const payload = {
       model: route.model,
       messages: req.messages,
