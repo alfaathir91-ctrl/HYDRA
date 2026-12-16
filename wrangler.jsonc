@@ -8,5 +8,13 @@
   },
   "vars": {
     "DEFAULT_LOCALE": "id"
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hydra",
+      "database_id": "74910272-4ad2-4fd1-a3e6-c5190105e46b",
+      "migrations_dir": "migrations"
+    }
+  ]
 }
