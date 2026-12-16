@@ -1,4 +1,5 @@
 import type { FactSheet, LlmRequest, LlmResult } from '../types';
+import type { Env } from '../types';
 import { nowIso } from '../lib/time';
 
 export interface LlmGateway {
@@ -126,4 +127,11 @@ export function createLlmGateway(): LlmGateway {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) throw new Error('OPENROUTER_API_KEY missing');
   return new OpenRouterGateway(key);
+}
+
+/** Factory untuk Workers: baca kredensial dari binding Env. */
+export function createLlmGatewayFromEnv(env: Env): LlmGateway | undefined {
+  if (env.OPENROUTER_API_KEY) return new OpenRouterGateway(env.OPENROUTER_API_KEY);
+  if (env.GEMINI_API_KEY) return new GeminiGateway(env.GEMINI_API_KEY);
+  return undefined;
 }

@@ -1,9 +1,10 @@
-import type { Env, FactSheet } from '../types';
+import type { Env, FactSheet, LlmRequest } from '../types';
 import type { TelegramUpdate } from '../telegram/webhook';
 import type { TelegramClient } from '../telegram/client';
 import { PERMISSIONS } from '../auth/permissions';
 import type { Permission } from '../auth/permissions';
 import { escapeHtml } from '../telegram/format';
+import { createLlmGatewayFromEnv } from '../llm/gateway';
 
 import { getUserByTelegramId, listPermissions, touchLastSeen, upsertOwner } from '../db/repositories/users';
 import { ensureChat, claimUpdate, markMessage } from '../db/repositories/messages';
@@ -242,6 +243,36 @@ async function respondWithTa(
   }
   const reason = result.limitations?.[0] ?? 'Gagal menjalankan /ta';
   return `❌ ${escapeHtml(reason)}\n\nKetik /help untuk daftar perintah.`;
+}
+
+async function respondWithDiscuss(
+  env: Env,
+  query: string,
+): Promise<string> {
+  const gateway = createLlmGatewayFromEnv(env);
+  if (!gateway) {
+    return 'Mode discuss memerlukan LLM (OpenRouter atau Gemini) yang belum dikonfigurasi. Gunakan /research, /news, /ta untuk data riset.';
+  }
+  const question = query.trim() || 'Halo, apa yang bisa kamu diskusikan?';
+  const systemPrompt =
+    'Kamu adalah asisten riset keuangan privat HYDRA. Jawab pertanyaan pengguna dalam bahasa Indonesia. Batasan: jangan memberi rekomendasi beli/sell, jangan memprediksi harga dengan kepastian, jangan mengklaim ada koin yang pasti naik/turun. Gunakan fakta yang relevan bila ada. Akhiri jawaban dengan: "Batas: riset informasi, bukan nasihat keuangan."';
+  const llmReq: LlmRequest = {
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: question },
+    ],
+  };
+  try {
+    const route = gateway.route('synthesis');
+    const result = await gateway.complete(route, llmReq);
+    let text = result.text.trim();
+    if (!/bukan nasihat keuangan/i.test(text)) {
+      text += '\n\nBatas: riset informasi, bukan nasihat keuangan.';
+    }
+    return `💬 Diskusi: ${escapeHtml(text)}`;
+  } catch (err) {
+    return `❌ Gagal menjawab pertanyaan (LLM error): ${escapeHtml(err instanceof Error ? err.message : 'unknown')}`;
+  }
 }
 
 function renderResearchTemplate(factSheet: FactSheet): string {
@@ -513,6 +544,8 @@ export async function researchHandler(
     reply = await respondWithNews(env, parsed.args || 'market', deps.telegram, msg.chat.id, user.id, effectivePermissions);
   } else if (parsed.name === 'ta') {
     reply = await respondWithTa(env, parsed.args, deps.telegram, msg.chat.id, user.id, effectivePermissions);
+  } else if (parsed.name === 'discuss') {
+    reply = await respondWithDiscuss(env, parsed.args);
   } else {
     reply = `Perintah /${escapeHtml(parsed.raw)} belum tersedia. Ketik /help.`;
   }

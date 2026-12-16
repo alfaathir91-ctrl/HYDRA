@@ -55,6 +55,7 @@ const commands = [
   { command: 'research', description: 'Riset aset apa pun: /research kaspa' },
   { command: 'news', description: 'Berita topik apa pun: /news saham di amerika' },
   { command: 'ta', description: 'Analisis teknikal aset: /ta BBCA.JK' },
+  { command: 'discuss', description: 'Diskusi bebas: /discuss pertanyaan' },
 ];
 
 const cmdRes = await fetch(api('setMyCommands'), {

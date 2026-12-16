@@ -12,6 +12,11 @@ describe('parseCommand', () => {
     expect(parsed).toMatchObject({ name: 'news', raw: 'news', args: 'perbankan' });
   });
 
+  it('parses discuss with question', () => {
+    const parsed = parseCommand('/discuss di kondisi market koin apa yang naik');
+    expect(parsed).toMatchObject({ name: 'discuss', raw: 'discuss', args: 'di kondisi market koin apa yang naik' });
+  });
+
   it('strips @bot mention and keeps args', () => {
     const parsed = parseCommand('/research@hydra_trade_with_bot BTC');
     expect(parsed).toMatchObject({ name: 'research', args: 'BTC' });

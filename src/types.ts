@@ -4,6 +4,8 @@ export interface Env {
   TELEGRAM_WEBHOOK_SECRET: string;
   OWNER_TELEGRAM_ID: string;
   DEFAULT_LOCALE?: string;
+  OPENROUTER_API_KEY?: string;
+  GEMINI_API_KEY?: string;
 }
 
 export type Role = 'owner' | 'trusted';
