@@ -6,6 +6,7 @@ export interface Env {
   DEFAULT_LOCALE?: string;
   OPENROUTER_API_KEY?: string;
   GEMINI_API_KEY?: string;
+  GROQ_API_KEY?: string;
 }
 
 export type Role = 'owner' | 'trusted';

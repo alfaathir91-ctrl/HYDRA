@@ -9,7 +9,7 @@ export interface LlmGateway {
 
 export interface ModelRoute {
   model: string;
-  provider: 'openrouter' | 'gemini';
+  provider: 'openrouter' | 'gemini' | 'groq';
 }
 
 export class OpenRouterGateway implements LlmGateway {
@@ -116,6 +116,46 @@ export class GeminiGateway implements LlmGateway {
   }
 }
 
+export class GroqGateway implements LlmGateway {
+  constructor(
+    public readonly apiKey: string,
+    public readonly model: string = 'llama-3.1-8b-instant',
+  ) {}
+
+  route(task: 'intent' | 'synthesis' | 'repair'): ModelRoute {
+    return { model: this.model, provider: 'groq' };
+  }
+
+  async complete(route: ModelRoute, req: LlmRequest): Promise<LlmResult> {
+    const url = 'https://api.groq.com/openai/v1/chat/completions';
+    const payload = {
+      model: route.model,
+      messages: req.messages,
+      max_tokens: req.maxTokens ?? 512,
+      temperature: req.temperature ?? 0.7,
+    };
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`Groq ${res.status}: ${txt}`);
+    }
+    const data = (await res.json()) as any;
+    const text = data.choices?.[0]?.message?.content ?? '';
+    return {
+      text,
+      usage: data.usage ?? { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      model: data.model ?? route.model,
+    };
+  }
+}
+
 // Factory: pilih gateway dari env
 export function createLlmGateway(): LlmGateway {
   const provider = process.env.LLM_PROVIDER ?? 'openrouter';
@@ -132,6 +172,7 @@ export function createLlmGateway(): LlmGateway {
 /** Factory untuk Workers: baca kredensial dari binding Env. */
 export function createLlmGatewayFromEnv(env: Env): LlmGateway | undefined {
   if (env.OPENROUTER_API_KEY) return new OpenRouterGateway(env.OPENROUTER_API_KEY);
+  if (env.GROQ_API_KEY) return new GroqGateway(env.GROQ_API_KEY);
   if (env.GEMINI_API_KEY) return new GeminiGateway(env.GEMINI_API_KEY);
   return undefined;
 }
