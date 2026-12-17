@@ -1,12 +1,19 @@
-import type { Env, FactSheet, LlmRequest } from '../types';
+import type { Env, FactSheet } from '../types';
 import type { TelegramUpdate } from '../telegram/webhook';
 import type { TelegramClient } from '../telegram/client';
 import { PERMISSIONS } from '../auth/permissions';
 import type { Permission } from '../auth/permissions';
 import { escapeHtml } from '../telegram/format';
 import { log } from '../lib/logger';
-import { GeminiGateway, GroqGateway } from '../llm/gateway';
-import type { LlmGateway } from '../llm/gateway';
+import { runDiscuss } from '../discuss/engine';
+import { buildStatusText } from '../status/status';
+import { buildDiscussFactSheet } from '../skills/discuss-grounding';
+import {
+  checkRateLimit,
+  enqueueOutbox,
+  getUsageToday,
+  incrementUsage,
+} from '../db/repositories/ops';
 
 import { getUserByTelegramId, listPermissions, touchLastSeen, upsertOwner } from '../db/repositories/users';
 import type { DbUser } from '../db/repositories/users';
@@ -116,10 +123,17 @@ export async function executeSkill(
   limitations = (factSheet.limitations ?? []).map((l) => l.text);
   failedProviders = factSheet.failedProviders ?? [];
 
-  // Validasi deterministik pada draft (disclaimer + frasa terlarang).
-  const draft =
-    'Riset aset dengan data tercatat. Angka dihitung deterministik dari sumber. Batas: riset informasi, bukan nasihat keuangan.';
-  const validation = validateDraft(draft, factSheet);
+  // Validasi deterministik pada ringkasan draft (angka + timestamp + disclaimer).
+  const primaryValue = factSheet.computed.price ?? factSheet.computed.rate;
+  const summaryParts = [`Riset ${factSheet.asset.symbol}`];
+  if (typeof primaryValue === 'number' && Number.isFinite(primaryValue)) {
+    summaryParts.push(`nilai utama ${formatNumber(primaryValue, 4)}`);
+  }
+  summaryParts.push(
+    `pada ${formatWib(factSheet.sources[0]?.fetchedAt ?? factSheet.request.generatedAt)}`,
+    'Batas: riset informasi, bukan nasihat keuangan.',
+  );
+  const validation = validateDraft(summaryParts.join(' '), factSheet);
   if (!validation.pass) {
     return {
       success: false,
@@ -248,55 +262,159 @@ async function respondWithTa(
   return `❌ ${escapeHtml(reason)}\n\nKetik /help untuk daftar perintah.`;
 }
 
-async function respondWithDiscuss(
+function formatRetryWait(seconds: number): string {
+  if (seconds >= 120) return `${Math.ceil(seconds / 60)} menit`;
+  return `${Math.max(1, seconds)} detik`;
+}
+
+function parsePositiveInt(raw: string | undefined, fallback: number): number {
+  const n = raw ? Number.parseInt(raw, 10) : Number.NaN;
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/** Kirim Telegram; jika gagal, masukkan ke outbox D1 untuk dicoba ulang Cron. */
+async function sendWithOutbox(
   env: Env,
+  telegram: TelegramClient,
+  chatId: number,
+  text: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const sent = await telegram.sendMessage(chatId, text, { parseMode: 'HTML' });
+  if (!sent.ok) {
+    await enqueueOutbox(env.DB, chatId, text);
+    log('warn', 'telegram.outbox_enqueued', {
+      chatId,
+      error: sent.error,
+      chars: text.length,
+    });
+  }
+  return sent;
+}
+
+/** /discuss quick: rate limit + grounded LLM (target <1 detik untuk cache hangat). */
+async function runRateLimitedDiscuss(
+  env: Env,
+  telegramUserId: number,
   query: string,
 ): Promise<string> {
-  const candidates: LlmGateway[] = [];
-  if (env.GROQ_API_KEY) candidates.push(new GroqGateway(env.GROQ_API_KEY));
-  if (env.GEMINI_API_KEY) candidates.push(new GeminiGateway(env.GEMINI_API_KEY));
-  if (candidates.length === 0) {
-    return 'Mode discuss memerlukan LLM (Groq atau Gemini) yang belum dikonfigurasi. Gunakan /research, /news, /ta untuk data riset.';
+  // Cek rate limit dan ambil fact sheet (cache D1) paralel untuk menghemat ~25-35ms.
+  const ratePromise = checkRateLimit(env.DB, `tg:${telegramUserId}`, 'discuss', 20, 60);
+  const factPromise = buildDiscussFactSheet(env, query).catch(() => null);
+  const rate = await ratePromise;
+  if (!rate.allowed) {
+    void factPromise;
+    return `⏳ Batas /discuss tercapai (20/menit). Coba lagi dalam ${rate.retryAfterSeconds} detik.`;
   }
-  const question = query.trim() || 'Halo, apa yang bisa kamu diskusikan?';
-  const systemPrompt =
-    'Kamu adalah asisten riset keuangan privat HYDRA. Jawab pertanyaan pengguna dalam bahasa Indonesia secara sangat ringkas, maksimal 50 kata. Batasan: jangan memberi rekomendasi beli/sell, jangan memprediksi harga dengan kepastian, jangan mengklaim ada koin yang pasti naik/turun. Gunakan fakta yang relevan bila ada. Akhiri jawaban dengan: "Batas: riset informasi, bukan nasihat keuangan."';
-  const llmReq: LlmRequest = {
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: question },
-    ],
-    maxTokens: 160,
-    temperature: 0.4,
+  const prefetched = await factPromise;
+  try {
+    const [result] = await Promise.all([
+      runDiscuss(env, query, {
+        mode: 'quick',
+        ...(prefetched ? { prefetched } : {}),
+      }),
+      incrementUsage(env.DB, `tg:${telegramUserId}`, 'discuss'),
+    ]);
+    return result.text;
+  } catch (err) {
+    log('error', 'discuss.failed', {
+      error: err instanceof Error ? err.message.slice(0, 160) : 'unknown',
+    });
+    return '❌ Gagal menjawab pertanyaan. Coba lagi sebentar lagi atau gunakan /research.';
+  }
+}
+
+/**
+ * /deep: kirim ACK segera, jalankan analisis mendalam async di worker,
+ * lalu kirim hasil (terpotong aman ≤4096 per pesan oleh TelegramClient).
+ */
+async function handleDeepCommand(
+  env: Env,
+  args: string,
+  telegram: TelegramClient,
+  chatId: number,
+  userId: string,
+  telegramUserId: number,
+  updateId: number,
+  startedAt: number,
+): Promise<void> {
+  const question = args.trim();
+  const finish = async (reply: string, mode: string = 'deep') => {
+    const sent = await sendWithOutbox(env, telegram, chatId, reply);
+    await markMessage(env.DB, updateId, sent.ok ? 'processed' : 'failed', sent.ok ? undefined : sent.error);
+    log('info', 'webhook.replied', {
+      updateId,
+      command: 'deep',
+      mode,
+      ms: Date.now() - startedAt,
+      sent: sent.ok,
+    });
+    log('info', 'webhook.processed', {
+      updateId,
+      command: 'deep',
+      mode,
+      ms: Date.now() - startedAt,
+      sent: sent.ok,
+    });
   };
-  let lastError: string | undefined;
-  for (const gateway of candidates) {
-    const route = gateway.route('synthesis');
-    const t0 = Date.now();
-    try {
-      const result = await gateway.complete(route, llmReq);
-      let text = result.text.trim();
-      log('info', 'discuss.llm_ok', {
-        provider: route.provider,
-        model: result.model ?? route.model,
-        ms: Date.now() - t0,
-        chars: text.length,
-      });
-      if (!/bukan nasihat keuangan/i.test(text)) {
-        text += '\n\nBatas: riset informasi, bukan nasihat keuangan.';
-      }
-      return `💬 Diskusi: ${escapeHtml(text)}`;
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : 'unknown';
-      log('warn', 'discuss.llm_failed', {
-        provider: route.provider,
-        model: route.model,
-        ms: Date.now() - t0,
-        error: lastError.slice(0, 160),
-      });
-    }
+
+  if (!question) {
+    await finish('❌ /deep membutuhkan pertanyaan. Contoh: /deep prospek BBCA jangka menengah');
+    return;
   }
-  return `❌ Gagal menjawab pertanyaan (LLM error): ${escapeHtml(lastError ?? 'unknown')}`;
+
+  const rate = await checkRateLimit(env.DB, `tg:${telegramUserId}`, 'deep', 5, 600);
+  if (!rate.allowed) {
+    await finish(
+      `⏳ Batas /deep tercapai (5 per 10 menit). Coba lagi dalam ${formatRetryWait(rate.retryAfterSeconds)}.`,
+    );
+    return;
+  }
+
+  const cap = parsePositiveInt(env.DEEP_DAILY_CAP, 20);
+  const usedBefore = await getUsageToday(env.DB, userId, 'deep');
+  if (usedBefore >= cap) {
+    await finish(`⏳ Kuota /deep hari ini habis (${cap}×/hari). Coba lagi besok.`);
+    return;
+  }
+  const used = await incrementUsage(env.DB, userId, 'deep');
+  const usedShown = Math.max(usedBefore + 1, used, 1);
+
+  // ACK dulu supaya pengguna tahu proses async sedang berjalan.
+  const ack = await telegram.sendMessage(
+    chatId,
+    `🧠 Analisis mendalam dimulai. Hasil dikirim setelah selesai (biasanya 5–20 detik).\nKuota /deep hari ini: ${Math.min(usedShown, cap)}/${cap}.`,
+    { parseMode: 'HTML' },
+  );
+  if (!ack.ok) log('warn', 'deep.ack_failed', { updateId, error: ack.error });
+
+  let reply: string;
+  try {
+    const result = await runDiscuss(env, question, { mode: 'deep' });
+    reply = result.text;
+    log('info', 'deep.completed', {
+      updateId,
+      ms: result.meta.totalMs,
+      source: result.meta.source,
+      attempts: result.meta.attempts,
+      provider: result.meta.provider,
+      facts: result.meta.factsCount,
+      citedFacts: result.meta.factIds?.length ?? 0,
+    });
+  } catch (err) {
+    log('error', 'deep.failed', {
+      updateId,
+      error: err instanceof Error ? err.message.slice(0, 160) : 'unknown',
+    });
+    reply = '❌ Analisis mendalam gagal. Coba lagi atau gunakan /discuss /research.';
+  }
+
+  await audit(env.DB, {
+    actorId: userId,
+    action: 'deep.completed',
+    target: String(updateId),
+    detail: { ms: Date.now() - startedAt },
+  }).catch(() => undefined);
+  await finish(reply);
 }
 
 function renderResearchTemplate(factSheet: FactSheet): string {
@@ -514,11 +632,14 @@ export async function researchHandler(
   const ownerId = Number(env.OWNER_TELEGRAM_ID);
   const isOwner = Number.isFinite(ownerId) && ownerId > 0 && from.id === ownerId;
 
-  // Klaim update, upsert owner, dan LLM /discuss berjalan paralel.
+  // Klaim update, upsert owner, dan /discuss quick berjalan paralel.
   // LLM dimulai paling awal agar latensi total ~= waktu LLM + kirim Telegram.
   const discussPromise =
     isOwner && parsed?.name === 'discuss'
-      ? respondWithDiscuss(env, parsed.args).catch(() => '❌ Gagal menjawab pertanyaan.')
+      ? runRateLimitedDiscuss(env, from.id, parsed.args).catch(() => {
+          log('error', 'discuss.unhandled_failed', { updateId: update.update_id });
+          return '❌ Gagal menjawab pertanyaan. Coba lagi sebentar lagi atau gunakan /research.';
+        })
       : undefined;
   const claimPromise = claimUpdateWithChat(env.DB, {
     updateId: update.update_id,
@@ -574,6 +695,22 @@ export async function researchHandler(
     user.role === 'owner' ? [...PERMISSIONS] : await listPermissions(env.DB, user.id);
   const effectivePermissions: Permission[] = permissions;
 
+  // /deep mengirim ACK lalu hasil akhirnya sendiri (async, 2 pesan).
+  if (parsed?.name === 'deep') {
+    await handleDeepCommand(
+      env,
+      parsed.args,
+      deps.telegram,
+      msg.chat.id,
+      user.id,
+      from.id,
+      update.update_id,
+      startedAt,
+    );
+    await auditPromise;
+    return;
+  }
+
   let reply: string;
 
   if (!parsed) {
@@ -591,18 +728,25 @@ export async function researchHandler(
   } else if (parsed.name === 'ta') {
     reply = await respondWithTa(env, parsed.args, deps.telegram, msg.chat.id, user.id, effectivePermissions);
   } else if (parsed.name === 'discuss') {
-    reply = discussPromise ? await discussPromise : await respondWithDiscuss(env, parsed.args);
+    reply = discussPromise
+      ? await discussPromise
+      : await runRateLimitedDiscuss(env, from.id, parsed.args);
+  } else if (parsed.name === 'status') {
+    reply = user.role === 'owner'
+      ? await buildStatusText(env)
+      : '⛔ /status hanya untuk owner.';
   } else {
     reply = `Perintah /${escapeHtml(parsed.raw)} belum tersedia. Ketik /help.`;
   }
 
-  const sent = await deps.telegram.sendMessage(msg.chat.id, reply, { parseMode: 'HTML' });
+  const sent = await sendWithOutbox(env, deps.telegram, msg.chat.id, reply);
   const repliedMs = Date.now() - startedAt;
   log('info', 'webhook.replied', {
     updateId: update.update_id,
     command: parsed ? parsed.name : 'free_text',
     ms: repliedMs,
     sent: sent.ok,
+    chars: reply.length,
   });
   await markMessage(
     env.DB,
@@ -656,6 +800,8 @@ async function handleFreeText(
     '• /research <aset> (mis. /research BBCA.JK, /research kaspa)',
     '• /news <topik> (mis. /news saham di amerika)',
     '• /ta <aset> (mis. /ta BBCA.JK)',
+    '• /discuss <pertanyaan> (mis. /discuss di kondisi market koin apa yang naik)',
+    '• /deep <pertanyaan> (analisis mendalam, async)',
     'Ketik /help untuk daftar perintah.',
   ].join('\n');
 }

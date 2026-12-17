@@ -15,37 +15,18 @@ export interface YahooChartResult {
   fetchedAt: string;
 }
 
-interface YahooChartRaw {
-  chart?: { result?: any[]; error?: { description?: string } };
-}
-
 function toNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-/**
- * Ambil chart Yahoo secara shared untuk stock / FX / crypto / TA.
- * Symbol adalah Yahoo symbol (mis. BBCA.JK, AAPL, USDIDR=X, ^JKSE, BTC-USD).
- */
-export async function fetchYahooChart(
-  env: Env,
+/** Parser murni (diekspor untuk unit test dengan fixture). */
+export function parseYahooChart(
   symbol: string,
-  opts: { range?: string; timeframe?: '1d' | '1w' | '1m' } = {},
-): Promise<{ data?: YahooChartResult; error?: string }> {
-  const range = opts.range ?? '6mo';
-  const timeframe = opts.timeframe ?? '1d';
-  const res = await fetchProvider<any>(
-    'yahoo',
-    'chart',
-    { symbol, assetClass: 'stock', range, timeframe },
-    { env },
-  );
-  const envelope = res.envelope;
-  if (envelope.note || !envelope.data) {
-    return { error: envelope.note ?? 'no data' };
-  }
-  const raw = envelope.data as YahooChartRaw;
-  const chart = raw?.chart;
+  raw: unknown,
+  fetchedAt: string = new Date().toISOString(),
+): { data?: YahooChartResult; error?: string } {
+  const body = raw as { chart?: { result?: any[]; error?: { description?: string } } } | null;
+  const chart = body?.chart;
   const node = Array.isArray(chart?.result) ? chart.result[0] : undefined;
   if (!node) {
     return { error: chart?.error?.description ?? 'no data' };
@@ -53,6 +34,9 @@ export async function fetchYahooChart(
 
   const meta = node.meta ?? {};
   const quote = node.indicators?.quote?.[0] ?? {};
+  const adjCloseArr: Array<number | null> = Array.isArray(node.indicators?.adjclose?.[0]?.adjclose)
+    ? node.indicators.adjclose[0].adjclose
+    : [];
   const timestamps: number[] = Array.isArray(node.timestamp) ? node.timestamp : [];
   const closes: Array<number | null> = Array.isArray(quote.close) ? quote.close : [];
   const opens: Array<number | null> = Array.isArray(quote.open) ? quote.open : [];
@@ -64,6 +48,7 @@ export async function fetchYahooChart(
   for (let i = 0; i < timestamps.length; i += 1) {
     const c = closes[i];
     if (!toNumber(c)) continue;
+    const adj = adjCloseArr[i];
     bars.push({
       t: new Date((timestamps[i] ?? 0) * 1000).toISOString(),
       o: toNumber(opens[i]) ? (opens[i] as number) : c,
@@ -71,6 +56,7 @@ export async function fetchYahooChart(
       l: toNumber(lows[i]) ? (lows[i] as number) : c,
       c,
       v: toNumber(volumes[i]) ? (volumes[i] as number) : 0,
+      adjClose: toNumber(adj) ? adj : c,
     });
   }
 
@@ -88,11 +74,9 @@ export async function fetchYahooChart(
   }
   const volume = toNumber(meta.regularMarketVolume) ? meta.regularMarketVolume : undefined;
 
-  const fetchedAt = new Date().toISOString();
-  const asOf =
-    toNumber(meta.regularMarketTime)
-      ? new Date(meta.regularMarketTime * 1000).toISOString()
-      : lastCandle?.t ?? fetchedAt;
+  const asOf = toNumber(meta.regularMarketTime)
+    ? new Date(meta.regularMarketTime * 1000).toISOString()
+    : lastCandle?.t ?? fetchedAt;
 
   return {
     data: {
@@ -111,4 +95,44 @@ export async function fetchYahooChart(
       fetchedAt,
     },
   };
+}
+
+export interface FetchYahooChartOptions {
+  range?: string;
+  timeframe?: '1d' | '1w' | '1m';
+  /** TTL cache D1 (detik). Default 180. */
+  cacheTtlSeconds?: number;
+  timeoutMs?: number;
+}
+
+/**
+ * Ambil chart Yahoo secara shared untuk stock / FX / crypto / TA.
+ * Symbol adalah Yahoo symbol (mis. BBCA.JK, AAPL, USDIDR=X, ^JKSE, BTC-USD).
+ */
+export async function fetchYahooChart(
+  env: Env,
+  symbol: string,
+  opts: FetchYahooChartOptions = {},
+): Promise<{ data?: YahooChartResult; error?: string; warning?: string }> {
+  const range = opts.range ?? '6mo';
+  const timeframe = opts.timeframe ?? '1d';
+  const res = await fetchProvider<any>(
+    'yahoo',
+    'chart',
+    {
+      symbol,
+      assetClass: 'stock',
+      range,
+      timeframe,
+      cacheTtlSeconds: opts.cacheTtlSeconds ?? 180,
+      timeoutMs: opts.timeoutMs ?? 5000,
+    },
+    { env },
+  );
+  const envelope = res.envelope;
+  if (envelope.note || !envelope.data) {
+    return { error: envelope.note ?? 'no data' };
+  }
+  const parsed = parseYahooChart(symbol, envelope.data, envelope.fetchedAt);
+  return { ...parsed, warning: envelope.warning };
 }

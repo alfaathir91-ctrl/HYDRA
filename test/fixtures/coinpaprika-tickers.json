@@ -1,0 +1,10 @@
+[
+  { "id": "btc-bitcoin", "symbol": "BTC", "name": "Bitcoin", "rank": 1, "quotes": { "USD": { "price": 87000.5, "percent_change_24h": 1.25 } } },
+  { "id": "eth-ethereum", "symbol": "ETH", "name": "Ethereum", "rank": 2, "quotes": { "USD": { "price": 2950.75, "percent_change_24h": 2.5 } } },
+  { "id": "usdt-tether", "symbol": "USDT", "name": "Tether", "rank": 3, "quotes": { "USD": { "price": 1.0, "percent_change_24h": 0.01 } } },
+  { "id": "xrp-xrp", "symbol": "XRP", "name": "XRP", "rank": 4, "quotes": { "USD": { "price": 2.15, "percent_change_24h": -3.4 } } },
+  { "id": "sol-solana", "symbol": "SOL", "name": "Solana", "rank": 5, "quotes": { "USD": { "price": 123.45, "percent_change_24h": 5.67 } } },
+  { "id": "bnb-binancecoin", "symbol": "BNB", "name": "BNB", "rank": 6, "quotes": { "USD": { "price": 610.2, "percent_change_24h": -1.1 } } },
+  { "id": "doge-dogecoin", "symbol": "DOGE", "name": "Dogecoin", "rank": 7, "quotes": { "USD": { "price": 0.145, "percent_change_24h": -4.75 } } },
+  { "id": "out-outside", "symbol": "OUT", "name": "Outside Rank", "rank": 99, "quotes": { "USD": { "price": 1.0, "percent_change_24h": 99.0 } } }
+]

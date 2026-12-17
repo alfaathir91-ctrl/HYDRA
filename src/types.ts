@@ -6,6 +6,11 @@ export interface Env {
   DEFAULT_LOCALE?: string;
   GEMINI_API_KEY?: string;
   GROQ_API_KEY?: string;
+  /** Opsional: override nama model tanpa deploy ulang kode. */
+  GEMINI_MODEL?: string;
+  GROQ_MODEL?: string;
+  /** Opsional: kuota harian /deep per pengguna (default 20). */
+  DEEP_DAILY_CAP?: string;
 }
 
 export type Role = 'owner' | 'trusted';
@@ -30,6 +35,17 @@ export interface DataEnvelope<T = unknown> {
   license?: string;
   attribution?: string;
   note?: string;
+  /** Peringatan non-fatal, mis. STALE_CACHE saat provider gagal. */
+  warning?: string;
+  cached?: boolean;
+}
+
+export interface GroundedFact {
+  id: string;
+  label: string;
+  text: string;
+  /** Nilai numerik mentah untuk numeric-trace validator. */
+  numerics: number[];
 }
 
 export interface FactSheet {
@@ -41,6 +57,8 @@ export interface FactSheet {
   limitations: Limitation[];
   failedProviders: string[];
   news?: Array<{ title: string; source: string; publishedAt: string; url?: string; relevance: number }>;
+  /** Fakta ber-ID untuk grounding LLM (dipakai /discuss dan /deep). */
+  facts?: GroundedFact[];
 }
 
 export interface SourceRef {
@@ -83,12 +101,16 @@ export interface Candle {
   l: number;
   c: number;
   v: number;
+  /** Adjusted close (split & dividen) bila tersedia dari provider. */
+  adjClose?: number;
 }
 
 export interface LlmRequest {
   messages: { role: string; content: string }[];
   maxTokens?: number;
   temperature?: number;
+  /** Minta output JSON valid (dipakai provider yang mendukung). */
+  json?: boolean;
 }
 
 export interface LlmResult {

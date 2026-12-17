@@ -50,7 +50,7 @@ export async function runNewsIntelligence(
   const googleRes = await fetchProvider<any>(
     'googlenews',
     'news',
-    { symbol: normalized, assetClass: 'stock', param: normalized },
+    { symbol: normalized, assetClass: 'stock', param: normalized, cacheTtlSeconds: 600 },
     { env },
   );
   if (!googleRes.envelope.note) {
@@ -76,12 +76,19 @@ export async function runNewsIntelligence(
         code: 'NEWS_AGGREGATION',
         text: `${factSheet.news.length} berita teratas dari Google News (agregator; verifikasi ke sumber media asli).`,
       });
+      if (googleRes.envelope.warning === 'STALE_CACHE') {
+        factSheet.limitations.push({
+          code: 'STALE_CACHE',
+          text: `Provider gagal; memakai cache berita terakhir (diambil ${googleRes.envelope.fetchedAt}).`,
+        });
+        factSheet.failedProviders.push('googlenews:news');
+      }
       return {
         data: factSheet,
         source: 'news-intelligence',
         asOf: googleRes.envelope.asOf,
         fetchedAt: googleRes.envelope.fetchedAt,
-        freshness: 'live',
+        freshness: googleRes.envelope.warning === 'STALE_CACHE' ? 'stale' : 'live',
         quality: ['unofficial'],
       };
     }
@@ -91,7 +98,7 @@ export async function runNewsIntelligence(
   const gdeltRes = await fetchProvider<any>(
     'gdelt',
     'news',
-    { symbol: normalized, assetClass: 'stock', param: normalized },
+    { symbol: normalized, assetClass: 'stock', param: normalized, cacheTtlSeconds: 900 },
     { env },
   );
   if (!gdeltRes.envelope.note) {

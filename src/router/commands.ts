@@ -11,6 +11,8 @@ export type CommandName =
   | 'news'
   | 'ta'
   | 'discuss'
+  | 'deep'
+  | 'status'
   | 'unknown';
 
 export interface ParsedCommand {
@@ -41,6 +43,10 @@ export function parseCommand(text: string): ParsedCommand | null {
       return { name: 'ta', raw, args };
     case 'discuss':
       return { name: 'discuss', raw, args };
+    case 'deep':
+      return { name: 'deep', raw, args };
+    case 'status':
+      return { name: 'status', raw, args };
     default:
       return { name: 'unknown', raw, args };
   }
@@ -73,7 +79,9 @@ export function helpText(role: Role): string {
     '/research &lt;aset&gt; — riset aset apa pun. Contoh: /research BBCA.JK, /research kaspa, /research USDIDR, /research AAPL',
     '/news &lt;topik&gt; — berita topik apa pun. Contoh: /news saham di amerika',
     '/ta &lt;aset&gt; — analisis teknikal aset apa pun. Contoh: /ta BBCA.JK, /ta kaspa',
-    '/discuss &lt;pertanyaan&gt; — diskusi bebas, mis. /discuss di kondisi market koin apa yang naik',
+    '/discuss &lt;pertanyaan&gt; — diskusi cepat berbasis data, mis. /discuss di kondisi market koin apa yang naik',
+    '/deep &lt;pertanyaan&gt; — analisis mendalam (async, beberapa detik), mis. /deep prospek BBCA jangka menengah',
+    '/status — status model, cache, dan sistem (owner)',
   ];
   lines.push('', 'Format umum: /research <aset>, /news <topik>, /ta <aset>. Bisa mengetik simbol/ticker apa pun tanpa batas daftar.');
   lines.push('', 'Batas: riset informasi, bukan nasihat keuangan.');

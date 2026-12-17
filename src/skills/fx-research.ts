@@ -39,7 +39,7 @@ export async function runFxResearch(
   const result = await fetchProvider<any>(
     'frankfurter',
     'quote',
-    { symbol: normalized, assetClass: 'fx', param: normalized },
+    { symbol: normalized, assetClass: 'fx', param: normalized, cacheTtlSeconds: 3600 },
     { env },
   );
   const envelope = result.envelope;
@@ -66,18 +66,25 @@ export async function runFxResearch(
       code: 'FX_EOD',
       text: 'Kurs referensi harian (EOD) Frankfurter/ECB; bukan kurs transaksi bank.',
     });
+    if (envelope.warning === 'STALE_CACHE') {
+      factSheet.limitations.push({
+        code: 'STALE_CACHE',
+        text: `Provider gagal; memakai data cache terakhir (diambil ${envelope.fetchedAt}).`,
+      });
+      factSheet.failedProviders.push('frankfurter:quote');
+    }
     return {
       data: factSheet,
       source: 'fx-research',
       asOf,
       fetchedAt,
-      freshness: 'eod',
+      freshness: envelope.warning === 'STALE_CACHE' ? 'stale' : 'eod',
       quality: [],
     };
   }
 
   // Fallback: Yahoo chart untuk pasangan (mis. AEDIDR -> AEDIDR=X)
-  const fallback = await fetchYahooChart(env, `${normalized}=X`, { range: '1mo' });
+  const fallback = await fetchYahooChart(env, `${normalized}=X`, { range: '1mo', cacheTtlSeconds: 3600 });
   if (!fallback.data || typeof fallback.data.price !== 'number') {
     factSheet.failedProviders.push('frankfurter:quote', 'yahoo:chart');
     factSheet.limitations.push({
@@ -116,13 +123,20 @@ export async function runFxResearch(
     code: 'FX_FALLBACK',
     text: `Kurs dari chart Yahoo (Yahoo Finance, tidak resmi) untuk pasangan ${base}/${quote} yang tidak didukung Frankfurter.`,
   });
+  if (fallback.warning === 'STALE_CACHE') {
+    factSheet.limitations.push({
+      code: 'STALE_CACHE',
+      text: `Provider gagal; memakai data cache terakhir (diambil ${fallback.data.fetchedAt}).`,
+    });
+    factSheet.failedProviders.push('yahoo:chart');
+  }
 
   return {
     data: factSheet,
     source: 'fx-research',
     asOf,
     fetchedAt: fallback.data.fetchedAt,
-    freshness: 'delayed',
+    freshness: fallback.warning === 'STALE_CACHE' ? 'stale' : 'delayed',
     quality: ['unofficial'],
   };
 }

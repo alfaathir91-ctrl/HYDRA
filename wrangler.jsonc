@@ -9,6 +9,14 @@
   "vars": {
     "DEFAULT_LOCALE": "id"
   },
+  "triggers": {
+    "crons": [
+      "*/5 * * * *",
+      "1-56/5 * * * *",
+      "*/15 * * * *",
+      "0 19 * * *"
+    ]
+  },
   "d1_databases": [
     {
       "binding": "DB",

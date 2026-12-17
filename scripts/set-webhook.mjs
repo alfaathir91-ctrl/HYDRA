@@ -55,7 +55,9 @@ const commands = [
   { command: 'research', description: 'Riset aset apa pun: /research kaspa' },
   { command: 'news', description: 'Berita topik apa pun: /news saham di amerika' },
   { command: 'ta', description: 'Analisis teknikal aset: /ta BBCA.JK' },
-  { command: 'discuss', description: 'Diskusi bebas: /discuss pertanyaan' },
+  { command: 'discuss', description: 'Diskusi cepat berbasis data: /discuss pertanyaan' },
+  { command: 'deep', description: 'Analisis mendalam async: /deep pertanyaan' },
+  { command: 'status', description: 'Status bot, model, dan cache (owner)' },
 ];
 
 const cmdRes = await fetch(api('setMyCommands'), {

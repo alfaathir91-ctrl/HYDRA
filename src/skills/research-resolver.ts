@@ -103,7 +103,7 @@ export async function resolveResearchTarget(
   }
 
   // Simbol Yahoo eksplisit tanpa spasi: BBCA.JK, ^JKSE, GC=F, USDIDR=X, BTC-USD
-  if (!/\s/.test(query) && / -USD$/.test(upper)) {
+  if (!/\s/.test(query) && /-USD$/.test(upper)) {
     const base = upper.slice(0, -4);
     return { skill: 'crypto-research', symbol: base, assetClass: 'crypto', yahooSymbol: upper };
   }
@@ -136,7 +136,7 @@ export async function resolveResearchTarget(
   const searchRes = await fetchProvider<any>(
     'yahoo',
     'search',
-    { symbol: upper, assetClass: 'stock', param: query },
+    { symbol: upper, assetClass: 'stock', param: query, cacheTtlSeconds: 3600, timeoutMs: 4000 },
     { env },
   );
   if (searchRes.envelope.note) {

@@ -1,5 +1,6 @@
 import type { FactSheet, DataEnvelope, SourceRef } from '../types';
 import { nowIso } from '../lib/time';
+import { computeChartMetrics } from '../analytics/chart-metrics';
 import { fetchYahooChart } from './yahoo-chart';
 import type { Env } from '../types';
 
@@ -32,7 +33,7 @@ export async function runStockResearch(
     failedProviders: [],
   };
 
-  const { data, error } = await fetchYahooChart(env, normalized, { range: '6mo' });
+  const { data, error, warning } = await fetchYahooChart(env, normalized, { range: '6mo' });
   if (!data) {
     factSheet.failedProviders.push('yahoo:chart');
     factSheet.limitations.push({
@@ -56,20 +57,16 @@ export async function runStockResearch(
   if (typeof data.changePct === 'number') factSheet.computed.changePct = data.changePct;
   if (typeof data.volume === 'number') factSheet.computed.volume = data.volume;
 
-  const closes = data.bars.map((b) => b.c);
-  if (closes.length >= 20) {
-    const sma20 = closes.slice(-20).reduce((a, b) => a + b, 0) / 20;
-    factSheet.computed.sma20 = sma20;
+  // Indikator memakai adjusted close agar split/dividen tidak mendistorsi sinyal.
+  const metrics = computeChartMetrics(data);
+  const computedKeys = ['sma20', 'sma50', 'rsi14', 'macd', 'macdSignal', 'macdHist', 'high20', 'low20'] as const;
+  for (const key of computedKeys) {
+    const value = metrics[key];
+    if (typeof value === 'number' && Number.isFinite(value)) factSheet.computed[key] = value;
   }
-  if (closes.length >= 15) {
-    // RSI sederhana (rata-rata perubahan 14 hari terakhir)
-    const rsi14 = computeRsi(closes, 14);
-    factSheet.computed.rsi14 = rsi14;
-  }
-
-  if (!factSheet.indicators) {
-    factSheet.indicators = { bars: data.bars.length };
-  }
+  factSheet.indicators = { bars: metrics.bars };
+  if (metrics.sma20 !== undefined) factSheet.indicators.sma20 = metrics.sma20;
+  if (metrics.rsi14 !== undefined) factSheet.indicators.rsi14 = metrics.rsi14;
 
   const source: SourceRef = {
     id: 1,
@@ -83,33 +80,23 @@ export async function runStockResearch(
   factSheet.limitations.push({
     code: 'UNOFFICIAL_SOURCE',
     text: data.symbol.endsWith('.JK')
-      ? 'Harga harian dari Yahoo Finance untuk saham IDX (tidak resmi) — dapat tertunda; verifikasi ke IDX/emiten.'
-      : 'Harga harian dari Yahoo Finance (tidak resmi) — dapat tertunda; verifikasi ke bursa/sumber resmi.',
+      ? 'Harga harian dari Yahoo Finance untuk saham IDX (tidak resmi) — dapat tertunda; SMA/RSI memakai adjusted close; verifikasi ke IDX/emiten.'
+      : 'Harga harian dari Yahoo Finance (tidak resmi) — dapat tertunda; SMA/RSI memakai adjusted close; verifikasi ke bursa/sumber resmi.',
   });
+  if (warning === 'STALE_CACHE') {
+    factSheet.limitations.push({
+      code: 'STALE_CACHE',
+      text: `Provider gagal; memakai data cache terakhir (diambil ${data.fetchedAt}).`,
+    });
+    factSheet.failedProviders.push('yahoo:chart');
+  }
 
   return {
     data: factSheet,
     source: 'stock-research',
     asOf: source.asOf,
     fetchedAt: source.fetchedAt,
-    freshness: source.freshness,
+    freshness: warning === 'STALE_CACHE' ? 'stale' : source.freshness,
     quality: source.quality,
   };
-}
-
-/** RSI sederhana (rata-rata perubahan 14 hari terakhir). */
-function computeRsi(prices: number[], period: number): number {
-  if (prices.length < period + 1) return 50;
-  const changes: number[] = [];
-  for (let i = 1; i < prices.length; i += 1) changes.push(prices[i]! - prices[i - 1]!);
-  const recent = changes.slice(-period);
-  let gains = 0;
-  let losses = 0;
-  for (const ch of recent) {
-    if (ch > 0) gains += ch;
-    else losses -= ch;
-  }
-  if (losses === 0) return gains === 0 ? 50 : 100;
-  const rs = gains / losses;
-  return 100 - 100 / (1 + rs);
 }

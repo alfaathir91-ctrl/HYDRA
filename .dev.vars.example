@@ -6,3 +6,6 @@ OWNER_TELEGRAM_ID=123456789
 
 # Optional
 DEFAULT_LOCALE=id
+# GROQ_MODEL=openai/gpt-oss-20b
+# GEMINI_MODEL=gemini-flash-lite-latest
+# DEEP_DAILY_CAP=20

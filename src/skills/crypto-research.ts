@@ -53,7 +53,7 @@ export async function runCryptoResearch(
   const searchRes = await fetchProvider<any>(
     'coinpaprika',
     'search',
-    { symbol: query, assetClass: 'crypto', param: query },
+    { symbol: query, assetClass: 'crypto', param: query, cacheTtlSeconds: 3600 },
     { env },
   );
   if (!searchRes.envelope.note) {
@@ -71,7 +71,7 @@ export async function runCryptoResearch(
   if (!resolved) {
     // 2) Fallback: chart Yahoo (resolver bisa memberi yahooSymbol; mis. KAS-USD)
     const yahooSym = yahooSymbol ?? `${query.toUpperCase()}-USD`;
-    const chart = await fetchYahooChart(env, yahooSym, { range: '6mo' });
+    const chart = await fetchYahooChart(env, yahooSym, { range: '6mo', cacheTtlSeconds: 120 });
     if (!chart.data || typeof chart.data.price !== 'number') {
       throw new Error(`SYMBOL_NOT_FOUND: aset kripto "${query}" tidak ditemukan di CoinPaprika/Yahoo.`);
     }
@@ -91,6 +91,13 @@ export async function runCryptoResearch(
       code: 'CRYPTO_YAHOO_FALLBACK',
       text: 'Data kripto dari chart Yahoo (Yahoo Finance, tidak resmi); kapitalisasi pasar tidak tersedia pada fallback ini.',
     });
+    if (chart.warning === 'STALE_CACHE') {
+      factSheet.limitations.push({
+        code: 'STALE_CACHE',
+        text: `Provider gagal; memakai data cache terakhir (diambil ${chart.data.fetchedAt}).`,
+      });
+      factSheet.failedProviders.push('yahoo:chart');
+    }
     return {
       data: factSheet,
       source: 'crypto-research',
@@ -106,7 +113,7 @@ export async function runCryptoResearch(
   const tickRes = await fetchProvider<any>(
     'coinpaprika',
     'quote',
-    { symbol: id, assetClass: 'crypto', param: id },
+    { symbol: id, assetClass: 'crypto', param: id, cacheTtlSeconds: 120 },
     { env },
   );
   if (tickRes.envelope.note) {
@@ -140,13 +147,20 @@ export async function runCryptoResearch(
     code: 'CRYPTO_USD',
     text: 'Harga spot dalam USD dari CoinPaprika; kripto berisiko tinggi dan bukan nasihat keuangan.',
   });
+  if (tickRes.envelope.warning === 'STALE_CACHE') {
+    factSheet.limitations.push({
+      code: 'STALE_CACHE',
+      text: `Provider gagal; memakai data cache terakhir (diambil ${tickRes.envelope.fetchedAt}).`,
+    });
+    factSheet.failedProviders.push('coinpaprika:quote');
+  }
 
   return {
     data: factSheet,
     source: 'crypto-research',
     asOf,
     fetchedAt,
-    freshness: 'live',
+    freshness: tickRes.envelope.warning === 'STALE_CACHE' ? 'stale' : 'live',
     quality: ['unofficial'],
   };
 }

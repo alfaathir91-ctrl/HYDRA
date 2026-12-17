@@ -1,6 +1,6 @@
 {
   "name": "hydra",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "HYDRA - private multi-asset financial research bot (Telegram + Cloudflare Workers)",
@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "backup:d1": "node scripts/backup-d1.mjs",
     "cf-typegen": "wrangler types"
   },
   "dependencies": {

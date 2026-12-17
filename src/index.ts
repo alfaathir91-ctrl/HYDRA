@@ -4,10 +4,10 @@ import { TelegramClient } from './telegram/client';
 import { parseUpdate, verifyWebhookSecret } from './telegram/webhook';
 import { researchHandler } from './router';
 import { log } from './lib/logger';
+import { runScheduled } from './cron';
+import { BUILD } from './version';
 
 export const app = new Hono<{ Bindings: Env }>();
-
-const BUILD = '0.3.0';
 
 app.get('/health', (c) =>
   c.json({
@@ -51,4 +51,9 @@ app.post('/webhook/telegram/:pathSecret?', async (c) => {
   return c.json({ ok: true });
 });
 
-export default app;
+export default {
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => app.fetch(request, env, ctx),
+  scheduled: async (controller: ScheduledController, env: Env, ctx: ExecutionContext) => {
+    ctx.waitUntil(runScheduled(env, controller.cron));
+  },
+};
