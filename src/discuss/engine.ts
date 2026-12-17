@@ -6,6 +6,7 @@ import {
   type DiscussFactSheet,
 } from '../skills/discuss-grounding';
 import {
+  buildRepairHint,
   extractNumericTokens,
   validateBannedPhrases,
   validateCitations,
@@ -17,6 +18,8 @@ import {
 import { escapeHtml } from '../telegram/format';
 import { formatWib } from '../format/display';
 import { log } from '../lib/logger';
+import { DEFAULT_BUDGET_CAPS, parseCap } from '../lib/budget';
+import { tryConsumeGlobalLlmCall } from '../db/repositories/ops';
 
 export type DiscussMode = 'quick' | 'deep';
 
@@ -34,6 +37,8 @@ export interface DiscussMeta {
   validationCodes?: string[];
   factIds?: string[];
   lastError?: string;
+  /** True saat kuota LLM global harian habis dan jawaban memakai fallback. */
+  globalCapReached?: boolean;
 }
 
 export interface DiscussResult {
@@ -54,6 +59,8 @@ export interface RunDiscussOptions {
   factSheet?: DiscussFactSheet;
   /** Fact sheet yang sudah di-prefetch paralel dengan cek rate limit (jalur cepat). */
   prefetched?: { sheet: DiscussFactSheet; cached?: boolean };
+  /** Override kuota global LLM harian (biasanya dari resolveBudgetCaps). */
+  globalDailyCap?: number;
 }
 
 export function parseDiscussResponse(
@@ -458,17 +465,32 @@ export async function runDiscuss(
   }
 
   const deadline = Date.now() + (mode === 'quick' ? 5200 : 20000);
+  const globalCap =
+    opts.globalDailyCap ?? parseCap(env.LLM_GLOBAL_DAILY_CALLS, DEFAULT_BUDGET_CAPS.globalLlmDaily);
   let validationFailures = 0;
   let lastCodes: string[] | undefined;
   let lastHints: string[] | undefined;
   let lastError: string | undefined;
   let attempts = 0;
+  let globalCapReached = false;
 
   outer: for (const gateway of gateways) {
     for (let localTry = 0; localTry < 2; localTry += 1) {
       if (validationFailures >= 2) break outer;
       if (Date.now() > deadline) break outer;
       if (attempts >= 4) break outer;
+
+      const budget = await tryConsumeGlobalLlmCall(env.DB, globalCap);
+      if (!budget.allowed) {
+        globalCapReached = true;
+        log('warn', 'llm.global_cap_reached', {
+          cap: globalCap,
+          count: budget.count,
+          mode,
+          attempts,
+        });
+        break outer;
+      }
 
       const route = gateway.route(localTry === 0 ? 'synthesis' : 'repair');
       const req = buildDiscussRequest(
@@ -533,10 +555,7 @@ export async function runDiscuss(
 
         validationFailures += 1;
         lastCodes = validation.violations.filter((v) => v.severity === 'block').map((v) => v.code);
-        lastHints = validation.violations
-          .filter((v) => v.severity === 'block')
-          .slice(0, 3)
-          .map((v) => (v.match ? `${v.code}: "${v.match.slice(0, 90)}"` : v.code));
+        lastHints = buildRepairHint(validation.violations, 3);
         log('warn', 'discuss.validation_failed', {
           provider: route.provider,
           model: result.model ?? route.model,
@@ -575,6 +594,7 @@ export async function runDiscuss(
     ms: Date.now() - t0,
     mode,
     source: gateways.length === 0 ? 'no_llm' : 'fallback',
+    globalCapReached,
   });
   return {
     text,
@@ -583,7 +603,8 @@ export async function runDiscuss(
       source: 'fallback',
       attempts,
       validationCodes: lastCodes,
-      lastError,
+      lastError: globalCapReached && !lastError ? 'LLM_GLOBAL_CAP' : lastError,
+      globalCapReached,
       totalMs: Date.now() - t0,
     },
   };

@@ -7,6 +7,15 @@ export interface AuditEntry {
   detail?: Record<string, unknown>;
 }
 
+export interface AuditRow {
+  id: string;
+  actor_id: string | null;
+  action: string;
+  target: string | null;
+  detail: string | null;
+  created_at: string;
+}
+
 const MAX_DETAIL = 1000;
 
 export async function audit(db: D1Database, entry: AuditEntry): Promise<void> {
@@ -25,4 +34,16 @@ export async function audit(db: D1Database, entry: AuditEntry): Promise<void> {
       nowIso(),
     )
     .run();
+}
+
+export async function listAudit(db: D1Database, limit = 10): Promise<AuditRow[]> {
+  const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 30);
+  const rows = await db
+    .prepare(
+      `SELECT id, actor_id, action, target, detail, created_at
+       FROM audit_log ORDER BY created_at DESC LIMIT ?1`,
+    )
+    .bind(safeLimit)
+    .all<AuditRow>();
+  return rows.results ?? [];
 }

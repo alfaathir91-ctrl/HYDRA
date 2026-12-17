@@ -6,10 +6,14 @@ import {
   CRON_HEALTH,
   CRON_PRUNE,
   CRON_REFRESH,
+  getCronRuns,
   jobForCron,
+  recordCronRun,
   runHealthChecks,
+  runScheduled,
 } from '../src/cron';
 import { createFakeD1 } from './helpers/fake-d1';
+import { createMemoryD1 } from './helpers/sqlite-d1';
 
 function healthDb() {
   const rows = new Map<string, Record<string, unknown>>();
@@ -95,5 +99,25 @@ describe('cron', () => {
     expect(notifications).toHaveLength(2);
     expect(notifications[1]).toContain('pulih');
     expect(rows.get('groq:openai/gpt-oss-20b')?.status).toBe('ok');
+  });
+
+  it('persists last cron run per job in app_config and records prune runs', async () => {
+    const { db } = createMemoryD1();
+    const env = { DB: db } as unknown as Env;
+
+    await recordCronRun(db, 'health', {
+      at: '2026-12-17T03:00:00.000Z',
+      ok: true,
+      ms: 120,
+    });
+    let runs = await getCronRuns(db);
+    expect(runs.health).toEqual({ at: '2026-12-17T03:00:00.000Z', ok: true, ms: 120 });
+
+    await runScheduled(env, CRON_PRUNE);
+    runs = await getCronRuns(db);
+    expect(runs.prune?.ok).toBe(true);
+    expect(runs.prune?.ms).toBeGreaterThanOrEqual(0);
+    expect(Number.isNaN(Date.parse(runs.prune!.at))).toBe(false);
+    expect(runs.refresh).toBeUndefined();
   });
 });

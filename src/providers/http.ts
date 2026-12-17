@@ -1,6 +1,7 @@
 import type { ProviderRequest, ProviderResponse } from './types';
 import type { DataEnvelope, Freshness, QualityFlag } from '../types';
 import { getCache, setCache } from '../cache/store';
+import { log } from '../lib/logger';
 
 // Base URL allowlist per provider (SSRF protection)
 const PROVIDER_BASE_URLS: Record<string, string[]> = {
@@ -19,6 +20,105 @@ interface CachedProvider {
   freshness: Freshness;
   quality: QualityFlag[];
   warning?: string;
+}
+
+// ---------- Circuit breaker (in-memory per isolate, tanpa biaya D1) ----------
+
+export const CIRCUIT_FAILURE_THRESHOLD = 3;
+export const CIRCUIT_OPEN_MS = 60_000;
+const MAX_CIRCUITS = 64;
+
+interface BreakerState {
+  failures: number;
+  openUntil: number;
+  lastFailureAt: string;
+}
+
+const circuits = new Map<string, BreakerState>();
+
+export interface CircuitSnapshot {
+  provider: string;
+  failures: number;
+  open: boolean;
+  retryAfterSeconds: number;
+  openUntil?: string;
+  lastFailureAt?: string;
+}
+
+/** Reset breaker (untuk unit test). */
+export function resetCircuitBreakers(): void {
+  circuits.clear();
+}
+
+function circuitSnapshot(provider: string, state: BreakerState, nowMs: number): CircuitSnapshot {
+  const open = state.openUntil > nowMs;
+  return {
+    provider,
+    failures: state.failures,
+    open,
+    retryAfterSeconds: open ? Math.max(1, Math.ceil((state.openUntil - nowMs) / 1000)) : 0,
+    ...(open ? { openUntil: new Date(state.openUntil).toISOString() } : {}),
+    ...(state.lastFailureAt ? { lastFailureAt: state.lastFailureAt } : {}),
+  };
+}
+
+export function getCircuitState(provider: string, nowMs = Date.now()): CircuitSnapshot | null {
+  const state = circuits.get(provider);
+  return state ? circuitSnapshot(provider, state, nowMs) : null;
+}
+
+/** Daftar circuit yang sedang terbuka/tercatat (untuk /status). */
+export function listCircuitBreakers(nowMs = Date.now()): CircuitSnapshot[] {
+  return [...circuits.entries()]
+    .map(([provider, state]) => circuitSnapshot(provider, state, nowMs))
+    .sort((a, b) => a.provider.localeCompare(b.provider));
+}
+
+function recordProviderSuccess(provider: string): void {
+  const previous = circuits.get(provider);
+  if (previous) {
+    circuits.delete(provider);
+    if (previous.failures >= CIRCUIT_FAILURE_THRESHOLD) {
+      log('info', 'provider.circuit_closed', { provider, failures: previous.failures });
+    }
+  }
+}
+
+function recordProviderFailure(provider: string, error: string): void {
+  if (!shouldTripBreaker(error)) return;
+  const now = Date.now();
+  const previous = circuits.get(provider) ?? { failures: 0, openUntil: 0, lastFailureAt: '' };
+  const failures = previous.failures + 1;
+  const shouldOpen = failures >= CIRCUIT_FAILURE_THRESHOLD;
+  const state: BreakerState = {
+    failures,
+    openUntil: shouldOpen ? now + CIRCUIT_OPEN_MS : previous.openUntil,
+    lastFailureAt: new Date(now).toISOString(),
+  };
+  circuits.delete(provider);
+  circuits.set(provider, state);
+  while (circuits.size > MAX_CIRCUITS) {
+    const oldest = circuits.keys().next().value;
+    if (oldest === undefined) break;
+    circuits.delete(oldest);
+  }
+  if (shouldOpen && previous.openUntil <= now) {
+    log('warn', 'provider.circuit_open', {
+      provider,
+      failures,
+      openMs: CIRCUIT_OPEN_MS,
+      error: error.slice(0, 80),
+    });
+  }
+}
+
+function shouldTripBreaker(error: string): boolean {
+  const match = /^http_(\d{3})$/.exec(error);
+  if (match) {
+    const status = Number(match[1]);
+    return status === 429 || status >= 500;
+  }
+  return true; // timeout / network / unknown
 }
 
 function buildUrl(provider: string, capability: string, req: ProviderRequest): string | undefined {
@@ -94,8 +194,37 @@ function isRetryableStatus(status: number): boolean {
   return status === 429 || status >= 500;
 }
 
+function ageSecondsSince(fetchedAt: string, nowMs: number): number {
+  const t = Date.parse(fetchedAt);
+  if (!Number.isFinite(t)) return 0;
+  return Math.max(0, Math.floor((nowMs - t) / 1000));
+}
+
+function buildStaleResponse<T>(
+  provider: string,
+  staleRecord: CachedProvider,
+  reason: 'provider_error' | 'circuit_open',
+  nowMs: number,
+): ProviderResponse<T> {
+  return {
+    envelope: {
+      ...(staleRecord as unknown as Omit<DataEnvelope<T>, 'source'>),
+      data: staleRecord.data as T,
+      source: provider,
+      freshness: 'stale',
+      warning: 'STALE_CACHE',
+      staleReason: reason,
+      staleSince: staleRecord.fetchedAt,
+      ageSeconds: ageSecondsSince(staleRecord.fetchedAt, nowMs),
+      cached: true,
+    },
+    raw: staleRecord.data as T,
+  };
+}
+
 /**
- * Fetch provider dengan retry/backoff singkat, cache D1 (fresh), dan stale-if-error.
+ * Fetch provider dengan retry/backoff singkat, circuit breaker per provider,
+ * cache D1 (fresh), dan stale-if-error bermetadata.
  * Tidak pernah melempar exception; kegagalan dikembalikan sebagai envelope.note.
  */
 export async function fetchProvider<T = unknown>(
@@ -114,23 +243,35 @@ export async function fetchProvider<T = unknown>(
   const ttl = Math.max(0, req.cacheTtlSeconds ?? 0);
   const cacheKey = ttl > 0 ? cacheKeyFor(provider, capability, req) : '';
   let staleRecord: CachedProvider | undefined;
+  const nowMs = Date.now();
 
   if (ttl > 0 && db) {
     const cached = await getCache<CachedProvider>(db, cacheKey);
     if (cached) {
       if (cached.fresh) {
+        const fetchedAt = cached.value.fetchedAt ?? cached.fetchedAt;
         return {
           envelope: {
             ...(cached.value as Omit<DataEnvelope<T>, 'source'>),
             data: cached.value.data as T,
             source: provider,
             cached: true,
+            ageSeconds: ageSecondsSince(fetchedAt, Date.now()),
           },
           raw: cached.value.data as T,
         };
       }
       staleRecord = cached.value;
     }
+  }
+
+  // Circuit terbuka: jangan panggil jaringan; pakai stale cache jika ada.
+  const breaker = circuits.get(provider);
+  if (breaker && breaker.openUntil > nowMs) {
+    if (staleRecord) {
+      return buildStaleResponse<T>(provider, staleRecord, 'circuit_open', nowMs);
+    }
+    return { envelope: createErrorEnvelope(provider, capability, 'circuit_open') };
   }
 
   const timeoutMs = Math.min(Math.max(req.timeoutMs ?? 5000, 500), 12000);
@@ -171,6 +312,8 @@ export async function fetchProvider<T = unknown>(
         quality: ['unofficial'],
       };
 
+      recordProviderSuccess(provider);
+
       if (ttl > 0 && db) {
         const toStore: CachedProvider = {
           data,
@@ -190,20 +333,12 @@ export async function fetchProvider<T = unknown>(
     }
   }
 
+  recordProviderFailure(provider, lastError);
+
   // Stale-if-error: data cache terakhir masih lebih baik daripada error kosong,
-  // asalkan diberi label jelas.
+  // asalkan diberi label & metadata jelas.
   if (staleRecord) {
-    return {
-      envelope: {
-        ...(staleRecord as unknown as Omit<DataEnvelope<T>, 'source'>),
-        data: staleRecord.data as T,
-        source: provider,
-        freshness: 'stale',
-        warning: 'STALE_CACHE',
-        cached: true,
-      },
-      raw: staleRecord.data as T,
-    };
+    return buildStaleResponse<T>(provider, staleRecord, 'provider_error', Date.now());
   }
 
   return { envelope: createErrorEnvelope(provider, capability, lastError) };

@@ -5,7 +5,10 @@ import { parseUpdate, verifyWebhookSecret } from './telegram/webhook';
 import { researchHandler } from './router';
 import { log } from './lib/logger';
 import { runScheduled } from './cron';
+import { validateRuntimeConfig } from './lib/config';
 import { BUILD } from './version';
+
+const MAX_WEBHOOK_BYTES = 1_000_000;
 
 export const app = new Hono<{ Bindings: Env }>();
 
@@ -19,25 +22,57 @@ app.get('/health', (c) =>
 );
 
 app.post('/webhook/telegram/:pathSecret?', async (c) => {
-  const env = c.env ?? {};
-  const headerSecret = c.req.header('x-telegram-bot-api-secret-token');
+  const env = c.env ?? ({} as Env);
+
+  // Fail-closed: tanpa secret webhook, endpoint tidak boleh terbuka di production.
+  const allowInsecure = env.ALLOW_INSECURE_WEBHOOK === '1';
   const webhookSecret = env.TELEGRAM_WEBHOOK_SECRET;
-  if (!webhookSecret) {
-    // No webhook secret configured – deny in production; in local dev without
-    // the secret set we still allow for convenience but log a warning.
-    // To enforce secrets set TELEGRAM_WEBHOOK_SECRET in .dev.vars or wrangler secret.
-    console.warn('[webhook] TELEGRAM_WEBHOOK_SECRET not configured; allowing request for development');
-    // allow: return ok so local dev works without secret
-  } else if (!verifyWebhookSecret(headerSecret, webhookSecret)) {
-    return c.json({ ok: false, error: 'unauthorized' }, 401);
+  if (!webhookSecret && !allowInsecure) {
+    log('error', 'webhook.misconfigured', { missing: 'TELEGRAM_WEBHOOK_SECRET' });
+    return c.json({ ok: false, error: 'webhook_not_configured' }, 503);
   }
 
-  const pathSecret = c.req.param('pathSecret');
-  if (pathSecret !== undefined && !verifyWebhookSecret(pathSecret, webhookSecret)) {
-    return c.json({ ok: false, error: 'unauthorized' }, 401);
+  const missing = validateRuntimeConfig(env).filter(
+    (issue) => !(allowInsecure && issue.key === 'TELEGRAM_WEBHOOK_SECRET'),
+  );
+  if (missing.length > 0) {
+    log('error', 'webhook.misconfigured', { missing: missing.map((m) => m.key).join(',') });
+    return c.json({ ok: false, error: 'service_not_configured' }, 503);
   }
 
-  const raw: unknown = await c.req.json().catch(() => null);
+  if (webhookSecret) {
+    const headerSecret = c.req.header('x-telegram-bot-api-secret-token');
+    if (!verifyWebhookSecret(headerSecret, webhookSecret)) {
+      return c.json({ ok: false, error: 'unauthorized' }, 401);
+    }
+    const pathSecret = c.req.param('pathSecret');
+    if (pathSecret !== undefined && !verifyWebhookSecret(pathSecret, webhookSecret)) {
+      return c.json({ ok: false, error: 'unauthorized' }, 401);
+    }
+  }
+
+  const declaredLength = Number(c.req.header('content-length') ?? 'NaN');
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_WEBHOOK_BYTES) {
+    return c.json({ ok: false, error: 'payload_too_large' }, 413);
+  }
+
+  const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    return c.json({ ok: false, error: 'unsupported_media_type' }, 415);
+  }
+
+  const rawText = await c.req.text();
+  if (new TextEncoder().encode(rawText).length > MAX_WEBHOOK_BYTES) {
+    return c.json({ ok: false, error: 'payload_too_large' }, 413);
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(rawText);
+  } catch {
+    return c.json({ ok: false, error: 'invalid_json' }, 400);
+  }
+
   const update = parseUpdate(raw);
   if (!update) return c.json({ ok: true, ignored: true });
 

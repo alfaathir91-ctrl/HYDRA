@@ -70,7 +70,19 @@ export function validateBannedPhrases(draft: string): Violation[] {
   return violations;
 }
 
-/** Check 3: Setiap sitasi [n] / [F#] harus valid */
+/** Pecah sitasi gabungan [F1,F2] / [F1; F2] menjadi [F1] [F2]. */
+export function expandCitationGroups(text: string): string {
+  return text.replace(
+    /\[\s*([A-Za-z]?\d+(?:\s*[,;]\s*[A-Za-z]?\d+)+)\s*\]/g,
+    (_match, inner: string) =>
+      inner
+        .split(/[,;]/)
+        .map((part) => `[${part.trim()}]`)
+        .join(' '),
+  );
+}
+
+/** Check 3: Setiap sitasi [n] / [F#] harus valid (termasuk sitasi gabungan) */
 export function validateCitations(
   draft: string,
   sources: FactSheet['sources'],
@@ -79,12 +91,17 @@ export function validateCitations(
   const violations: Violation[] = [];
   const citationPattern = /\[(F?)(\d+)\]/gi;
   const validFacts = new Set((factIds ?? []).map((id) => id.toUpperCase()));
+  const seen = new Set<string>();
+  const expanded = expandCitationGroups(draft);
   let match: RegExpExecArray | null;
-  while ((match = citationPattern.exec(draft)) !== null) {
+  while ((match = citationPattern.exec(expanded)) !== null) {
     const prefix = (match[1] ?? '').toUpperCase();
     const num = match[2] ?? '';
+    const key = `${prefix}${num.replace(/^0+(?=\d)/, '')}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
     if (prefix === 'F') {
-      const id = `F${num}`;
+      const id = `F${num.replace(/^0+(?=\d)/, '')}`;
       if (!validFacts.has(id)) {
         violations.push({
           code: 'INVALID_CITATION',
@@ -96,12 +113,12 @@ export function validateCitations(
       continue;
     }
     const idx = parseInt(num, 10);
-    if (idx < 1 || idx > sources.length) {
+    if (!Number.isFinite(idx) || idx < 1 || idx > sources.length) {
       violations.push({
         code: 'INVALID_CITATION',
         severity: 'block',
         match: match[0],
-        hint: `Referensi [${idx}] tidak valid (hanya ${sources.length} sumber).`,
+        hint: `Referensi [${num}] tidak valid (hanya ${sources.length} sumber).`,
       });
     }
   }
@@ -341,6 +358,24 @@ export function validateMaxLength(draft: string, max: number = 3500): Violation[
 export interface ValidateDraftOptions {
   maxLength?: number;
   extraAllowedNumbers?: number[];
+}
+
+/**
+ * Ringkas pelanggaran menjadi hint perbaikan untuk prompt repair LLM.
+ * Hanya pelanggaran block, unik, dibatasi `max` item.
+ */
+export function buildRepairHint(violations: readonly Violation[], max: number = 3): string[] {
+  const hints: string[] = [];
+  const seen = new Set<string>();
+  for (const v of violations) {
+    if (v.severity !== 'block') continue;
+    const line = v.match ? `${v.code}: "${v.match.slice(0, 90)}"` : v.code;
+    if (seen.has(line)) continue;
+    seen.add(line);
+    hints.push(line);
+    if (hints.length >= max) break;
+  }
+  return hints;
 }
 
 /** Main validation: gabungan semua check. Gagal (block) → fallback template. */

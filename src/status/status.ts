@@ -3,6 +3,10 @@ import { BUILD } from '../version';
 import { listModelHealth, type ModelHealthRow } from '../db/repositories/model-health';
 import { getCacheStats } from '../cache/store';
 import { countOutboxPending, getUsageSummary } from '../db/repositories/ops';
+import { isKillswitchOn } from '../db/repositories/config';
+import { resolveBudgetCaps } from '../lib/budget';
+import { CRON_JOBS, getCronRuns, type CronJob, type CronRunRecord } from '../cron';
+import { listCircuitBreakers } from '../providers/http';
 import { formatWib } from '../format/display';
 import { escapeHtml } from '../telegram/format';
 
@@ -46,13 +50,26 @@ function healthLine(
   return `• ❌ ${head} — gagal${detail} · ${when}`;
 }
 
-/** Teks /status (owner): model, kesehatan, cache, kuota, outbox. Tanpa secret. */
+function cronLastRunLine(runs: Partial<Record<CronJob, CronRunRecord>>): string {
+  const parts = CRON_JOBS.map((job) => {
+    const run = runs[job];
+    if (!run) return `${job}: belum`;
+    const status = run.ok ? `ok ${run.ms}ms` : 'gagal';
+    return `${job}: ${status} ${formatWib(run.at)}`;
+  });
+  return `⏱ Cron terakhir: ${parts.join(' · ')}`;
+}
+
+/** Teks /status (owner): model, kesehatan, cache, kuota, outbox, cron, killswitch, circuit. Tanpa secret. */
 export async function buildStatusText(env: Env): Promise<string> {
-  const [rows, cache, usage, outboxPending] = await Promise.all([
+  const [rows, cache, usage, outboxPending, caps, killswitch, cronRuns] = await Promise.all([
     listModelHealth(env.DB),
     getCacheStats(env.DB),
     getUsageSummary(env.DB),
     countOutboxPending(env.DB),
+    resolveBudgetCaps(env),
+    isKillswitchOn(env.DB).catch(() => false),
+    getCronRuns(env.DB),
   ]);
 
   const healthByModel = new Map<string, ModelHealthRow>();
@@ -76,6 +93,7 @@ export async function buildStatusText(env: Env): Promise<string> {
 
   const discussCount = usage.discuss ?? 0;
   const deepCount = usage.deep ?? 0;
+  const globalCount = usage.llm_call ?? 0;
   const lastFetched = cache.lastFetchedAt
     ? escapeHtml(formatWib(cache.lastFetchedAt))
     : 'belum ada';
@@ -83,9 +101,26 @@ export async function buildStatusText(env: Env): Promise<string> {
   lines.push(
     `💾 Cache: ${cache.total} entri (${cache.fresh} segar) · terakhir diambil ${lastFetched}`,
   );
-  lines.push(`📊 Pemakaian hari ini: /discuss ${discussCount}× · /deep ${deepCount}×`);
+  lines.push(
+    `📊 Pemakaian hari ini: /discuss ${discussCount}×/${caps.discussDaily} · /deep ${deepCount}×/${caps.deepDaily} · LLM global ${globalCount}×/${caps.globalLlmDaily}`,
+  );
   lines.push(`📬 Outbox menunggu kirim ulang: ${outboxPending}`);
-  lines.push('⏱ Cron: cache+outbox tiap 5 mnt · health tiap 15 mnt · prune 02:00 WIB');
+  lines.push(
+    killswitch
+      ? '🛑 Killswitch: <b>ON</b> (non-owner ditolak)'
+      : '✅ Killswitch: <b>OFF</b>',
+  );
+  lines.push('⏱ Jadwal cron: cache+outbox tiap 5 mnt · aset offset 1 mnt · health tiap 15 mnt · prune 02:00 WIB');
+  lines.push(escapeHtml(cronLastRunLine(cronRuns)));
+  const circuits = listCircuitBreakers();
+  if (circuits.length > 0) {
+    const open = circuits.filter((c) => c.open);
+    lines.push(
+      `🔌 Circuit breaker: ${open.length > 0 ? `TERBUKA ${open.map((c) => `${escapeHtml(c.provider)} (${c.retryAfterSeconds}s)`).join(', ')}` : `tertutup (${circuits.length} provider dipantau)`}`,
+    );
+  } else {
+    lines.push('🔌 Circuit breaker: semua normal');
+  }
   lines.push('━━━━━━━━━━━━━━━━━━━━');
   lines.push('Batas: riset informasi, bukan nasihat keuangan.');
   return lines.join('\n');

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { FactSheet } from '../src/types';
 import {
+  buildRepairHint,
+  expandCitationGroups,
+  extractNumericTokens,
   parseNumberVariants,
   validateBannedPhrases,
   validateCitations,
@@ -117,5 +120,61 @@ describe('validateDraft', () => {
     expect(validateDraft('Harga Rp5.725 [F1]', sheet()).pass).toBe(false);
     expect(validateDraft(`Harga Rp9.999 [F1].${footer}`, sheet()).pass).toBe(false);
     expect(validateDraft(`Sebaiknya beli BBCA [F1].${footer}`, sheet()).pass).toBe(false);
+  });
+});
+
+describe('validator edge cases', () => {
+  it('validates grouped citations after expansion and rejects leading-zero misses', () => {
+    expect(expandCitationGroups('Lihat [F1,F2] dan [1; 2].')).toBe(
+      'Lihat [F1] [F2] dan [1] [2].',
+    );
+    const s = sheet();
+    expect(validateCitations('Lihat [F1, F2] dan [1; 2].', s.sources, ['F1', 'F2'])).toHaveLength(0);
+    expect(
+      validateCitations('Lihat [F1, F9].', s.sources, ['F1']).some(
+        (v) => v.code === 'INVALID_CITATION' && v.match === '[F9]',
+      ),
+    ).toBe(true);
+    expect(validateCitations('Lihat [F01] [F1] [F1].', s.sources, ['F1'])).toHaveLength(0);
+    expect(validateCitations('Lihat [F0] dan [3].', s.sources, ['F1'])).toHaveLength(2);
+  });
+
+  it('handles numeric separator and sign edge cases', () => {
+    expect(parseNumberVariants('0,5')).toEqual([0.5]);
+    expect(parseNumberVariants('+1,25')).toEqual([1.25]);
+    expect(parseNumberVariants('−3,4')).toEqual([-3.4]);
+    expect(parseNumberVariants('12')).toEqual([12]);
+    const s = sheet({ computed: { price: 5725, changePct: -1.29, rsi14: 42 }, facts: [] });
+    expect(extractNumericTokens('Rp 5.725; RSI 42; turun -1,29% pada 15 Des 2026 15:05 WIB [F1].').map((t) => t.raw)).toEqual([
+      '5.725',
+      '42',
+      '-1,29',
+    ]);
+    expect(validateNumericInFactSheet('Harga Rp 5.725 dan RSI 42, turun -1,29%.', s)).toHaveLength(0);
+    expect(validateNumericInFactSheet('Proyeksi 9.999 dalam 2 tahun.', s).map((v) => v.code)).toContain(
+      'UNTRACED_NUMBER',
+    );
+  });
+
+  it('strips Indonesian/ISO timestamps before numeric traceability and still requires a timestamp line', () => {
+    const s = sheet();
+    expect(validateTimestamp('Per 15 Des 2026 15:05 WIB').length).toBe(0);
+    expect(validateTimestamp('Per 2026-12-15T08:05:00.000Z').length).toBe(1);
+    expect(
+      validateNumericInFactSheet('Harga Rp5.725 per 2026-12-15T08:05:00.000Z.', s),
+    ).toHaveLength(0);
+  });
+
+  it('builds deduped repair hints from block violations only', () => {
+    const hints = buildRepairHint([
+      { code: 'MISSING_DISCLAIMER', severity: 'block', hint: 'x' },
+      { code: 'UNTRACED_NUMBER', severity: 'block', match: '9999', hint: 'x' },
+      { code: 'UNTRACED_NUMBER', severity: 'block', match: '9999', hint: 'x' },
+      { code: 'TOO_LONG', severity: 'warn', match: '120', hint: 'x' },
+      { code: 'INVALID_CITATION', severity: 'block', match: '[F9]', hint: 'x' },
+      { code: 'BANNED_PHRASE', severity: 'block', match: 'beli', hint: 'x' },
+    ]);
+    expect(hints).toEqual(['MISSING_DISCLAIMER', 'UNTRACED_NUMBER: "9999"', 'INVALID_CITATION: "[F9]"']);
+    expect(buildRepairHint([])).toEqual([]);
   });
 });

@@ -1,16 +1,22 @@
-{
+﻿{
   "name": "hydra",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "HYDRA - private multi-asset financial research bot (Telegram + Cloudflare Workers)",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run --outdir dist",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "eval": "vitest run test/eval.test.ts",
+    "check": "npm run typecheck && npm run test && npm run deploy:dry",
     "backup:d1": "node scripts/backup-d1.mjs",
+    "funds:import": "node scripts/import-funds.mjs",
+    "db:migrate": "node scripts/db-migrate.mjs",
+    "backup:verify": "node scripts/verify-backup.mjs",
     "cf-typegen": "wrangler types"
   },
   "dependencies": {

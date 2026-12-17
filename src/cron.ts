@@ -3,6 +3,8 @@ import type { LlmGateway } from './llm/gateway';
 import { GeminiGateway, GroqGateway } from './llm/gateway';
 import { recordModelHealth, type ModelHealthRow } from './db/repositories/model-health';
 import { drainOutbox, pruneOperationalData } from './db/repositories/ops';
+import { getConfigs, setConfig } from './db/repositories/config';
+import { nowIso } from './lib/time';
 import {
   DISCUSS_PREWARM_ASSETS,
   DISCUSS_PREWARM_MARKET,
@@ -19,6 +21,72 @@ export const CRON_HEALTH = '*/15 * * * *';
 export const CRON_PRUNE = '0 19 * * *'; // 02:00 WIB
 
 export type CronJob = 'refresh' | 'assets' | 'health' | 'prune';
+
+export const CRON_JOBS: readonly CronJob[] = ['refresh', 'assets', 'health', 'prune'];
+
+export interface CronRunRecord {
+  at: string;
+  ok: boolean;
+  ms: number;
+  error?: string;
+}
+
+export function cronRunKey(job: CronJob): string {
+  return `cron_last_${job}`;
+}
+
+/** Simpan status eksekusi cron terakhir per job di app_config (best-effort). */
+export async function recordCronRun(
+  db: D1Database | undefined,
+  job: CronJob,
+  record: CronRunRecord,
+): Promise<void> {
+  if (!db) return;
+  try {
+    await setConfig(db, cronRunKey(job), JSON.stringify(record), 'cron');
+  } catch {
+    // Observability tidak boleh menggagalkan cron.
+  }
+}
+
+/** Baca status eksekusi cron terakhir per job untuk /status. */
+export async function getCronRuns(
+  db: D1Database | undefined,
+): Promise<Partial<Record<CronJob, CronRunRecord>>> {
+  const out: Partial<Record<CronJob, CronRunRecord>> = {};
+  if (!db) return out;
+  try {
+    const raw = await getConfigs(
+      db,
+      CRON_JOBS.map((job) => cronRunKey(job)),
+    );
+    for (const job of CRON_JOBS) {
+      const value = raw[cronRunKey(job)];
+      if (!value) continue;
+      try {
+        const parsed = JSON.parse(value) as Partial<CronRunRecord>;
+        if (
+          parsed &&
+          typeof parsed.at === 'string' &&
+          typeof parsed.ok === 'boolean' &&
+          typeof parsed.ms === 'number'
+        ) {
+          out[job] = {
+            at: parsed.at,
+            ok: parsed.ok,
+            ms: parsed.ms,
+            ...(typeof parsed.error === 'string' ? { error: parsed.error.slice(0, 200) } : {}),
+          };
+        }
+      } catch {
+        // Abaikan nilai korup.
+      }
+    }
+  } catch {
+    // Abaikan kegagalan baca.
+  }
+  return out;
+}
 
 export function jobForCron(cron: string): CronJob {
   if (cron === CRON_HEALTH) return 'health';
@@ -192,6 +260,7 @@ export async function runAssetRefreshJob(
 export async function runScheduled(env: Env, cron: string): Promise<void> {
   const job = jobForCron(cron);
   const t0 = Date.now();
+  let error: string | undefined;
   try {
     if (job === 'health') {
       const results = await runHealthChecks(env);
@@ -209,10 +278,17 @@ export async function runScheduled(env: Env, cron: string): Promise<void> {
       await runRefreshJob(env);
     }
   } catch (err) {
+    error = err instanceof Error ? err.message.slice(0, 200) : 'unknown';
     log('error', 'cron.failed', {
       job,
-      error: err instanceof Error ? err.message.slice(0, 200) : 'unknown',
+      error,
       ms: Date.now() - t0,
     });
   }
+  await recordCronRun(env.DB, job, {
+    at: nowIso(),
+    ok: !error,
+    ms: Date.now() - t0,
+    ...(error ? { error } : {}),
+  });
 }

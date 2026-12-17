@@ -70,6 +70,54 @@ export async function getUsageToday(db: D1Database, userId: string, kind: string
   }
 }
 
+/**
+ * Cek lalu pakai satu jatah kuota harian per pengguna.
+ * Urutan wajib: baca pemakaian dulu, baru tambah — supaya kuota tidak
+ * terpakai saat sudah habis. Fail-open jika D1 error (bot privat).
+ */
+export async function tryConsumeUserDailyQuota(
+  db: D1Database | undefined,
+  userId: string,
+  kind: string,
+  cap: number,
+): Promise<{ allowed: boolean; count: number }> {
+  if (!db) return { allowed: true, count: 0 };
+  try {
+    const current = await getUsageToday(db, userId, kind);
+    if (current >= cap) return { allowed: false, count: current };
+    const next = await incrementUsage(db, userId, kind);
+    return { allowed: true, count: next > 0 ? next : current + 1 };
+  } catch {
+    return { allowed: true, count: 0 };
+  }
+}
+
+/**
+ * Cek dan pakai satu jatah panggilan LLM global hari ini.
+ * Fail-open jika D1 error supaya bot privat tidak mati total; kuota per pengguna
+ * dan rate limit tetap membatasi pemakaian.
+ */
+export async function tryConsumeGlobalLlmCall(
+  db: D1Database | undefined,
+  cap: number,
+): Promise<{ allowed: boolean; count: number }> {
+  if (!db) return { allowed: true, count: 0 };
+  try {
+    const row = await db
+      .prepare(
+        "SELECT count FROM usage_daily WHERE day = ?1 AND user_id = 'global' AND kind = 'llm_call'",
+      )
+      .bind(utcDay())
+      .first<{ count: number }>();
+    const current = row?.count ?? 0;
+    if (current >= cap) return { allowed: false, count: current };
+    const next = await incrementUsage(db, 'global', 'llm_call');
+    return { allowed: true, count: next > 0 ? next : current + 1 };
+  } catch {
+    return { allowed: true, count: 0 };
+  }
+}
+
 /** Ringkasan pemakaian LLM hari ini (UTC) untuk /status. */
 export async function getUsageSummary(
   db: D1Database,

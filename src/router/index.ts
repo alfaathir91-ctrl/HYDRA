@@ -5,14 +5,18 @@ import { PERMISSIONS } from '../auth/permissions';
 import type { Permission } from '../auth/permissions';
 import { escapeHtml } from '../telegram/format';
 import { log } from '../lib/logger';
+import { QUERY_LIMITS, sanitizeQuery } from '../lib/input';
+import { rateLimitMessage, rateLimitRuleFor } from '../lib/limits';
+import { resolveBudgetCaps } from '../lib/budget';
+import { handleAdminCommand, type AdminCommand } from './admin';
 import { runDiscuss } from '../discuss/engine';
 import { buildStatusText } from '../status/status';
 import { buildDiscussFactSheet } from '../skills/discuss-grounding';
 import {
   checkRateLimit,
   enqueueOutbox,
-  getUsageToday,
   incrementUsage,
+  tryConsumeUserDailyQuota,
 } from '../db/repositories/ops';
 
 import { getUserByTelegramId, listPermissions, touchLastSeen, upsertOwner } from '../db/repositories/users';
@@ -27,10 +31,17 @@ import { runFxResearch } from '../skills/fx-research';
 import { runCryptoResearch } from '../skills/crypto-research';
 import { runTechnicalAnalysis } from '../skills/technical-analysis';
 import { runNewsIntelligence } from '../skills/news-intelligence';
+import { runFundResearch } from '../skills/fund-research';
 import { resolveResearchTarget } from '../skills/research-resolver';
 import { validateDraft } from '../validation/research-validation';
 
-type SkillId = 'stock-research' | 'fx-research' | 'crypto-research' | 'news-intelligence' | 'technical-analysis';
+type SkillId =
+  | 'stock-research'
+  | 'fx-research'
+  | 'crypto-research'
+  | 'news-intelligence'
+  | 'technical-analysis'
+  | 'fund-research';
 
 type SkillInput = {
   symbol?: string;
@@ -62,6 +73,7 @@ export async function executeSkill(
     'crypto-research': 'research.crypto',
     'news-intelligence': '',
     'technical-analysis': '',
+    'fund-research': 'research.fund',
   };
   const required = requiredPermissions[skillId];
   if (required && !permissions.includes(required)) {
@@ -107,6 +119,13 @@ export async function executeSkill(
       case 'news-intelligence': {
         const query = input.symbol || 'market';
         const result = await runNewsIntelligence(env, query);
+        factSheet = result.data;
+        break;
+      }
+      case 'fund-research': {
+        const query = input.symbol?.trim();
+        if (!query) return { success: false, limitations: ['PARAM_REQUIRED: kode/nama reksa dana'] };
+        const result = await runFundResearch(env, query);
         factSheet = result.data;
         break;
       }
@@ -183,15 +202,21 @@ function formatWib(iso: string): string {
 
 // ---------- Respon perintah (dikelompokkan supaya rute command tetap jelas) ----------
 
+const usageKeyFor = (telegramUserId: number): string => `tg:${telegramUserId}`;
+
+const ADMIN_COMMANDS = new Set<AdminCommand>(['users', 'audit', 'killswitch', 'budget']);
+
 async function respondWithResearch(
   env: Env,
   query: string,
   telegram: TelegramClient,
   chatId: number,
-  userId: string,
+  usageKey: string,
   permissions: Permission[],
 ): Promise<string> {
-  const target = await resolveResearchTarget(env, query);
+  const clean = sanitizeQuery(query, QUERY_LIMITS.research);
+  if (!clean.ok) return `❌ ${clean.error}`;
+  const target = await resolveResearchTarget(env, clean.value);
   if ('error' in target) {
     return `❌ ${escapeHtml(target.error)}\n\nKetik /help untuk daftar perintah.`;
   }
@@ -201,10 +226,11 @@ async function respondWithResearch(
     env,
     telegram,
     chatId,
-    userId,
+    usageKey,
     permissions,
   );
   if (result.success && result.factSheet) {
+    await incrementUsage(env.DB, usageKey, 'research');
     return renderResearchTemplate(result.factSheet);
   }
   const reason = result.limitations?.[0] ?? 'Gagal mengambil riset';
@@ -216,20 +242,23 @@ async function respondWithNews(
   query: string,
   telegram: TelegramClient,
   chatId: number,
-  userId: string,
+  usageKey: string,
   permissions: Permission[],
 ): Promise<string> {
+  const clean = sanitizeQuery(query || 'market', QUERY_LIMITS.news);
+  if (!clean.ok) return `❌ ${clean.error}`;
   const result = await executeSkill(
     'news-intelligence',
-    { symbol: query || 'market', locale: 'id' },
+    { symbol: clean.value, locale: 'id' },
     env,
     telegram,
     chatId,
-    userId,
+    usageKey,
     permissions,
   );
   if (result.success && result.factSheet) {
-    return renderNewsTemplate(result.factSheet, query || 'market');
+    await incrementUsage(env.DB, usageKey, 'news');
+    return renderNewsTemplate(result.factSheet, clean.value);
   }
   const reason = result.limitations?.[0] ?? 'Gagal mengambil berita';
   return `❌ ${escapeHtml(reason)}\n\nKetik /help untuk daftar perintah.`;
@@ -240,36 +269,132 @@ async function respondWithTa(
   query: string,
   telegram: TelegramClient,
   chatId: number,
-  userId: string,
+  usageKey: string,
   permissions: Permission[],
 ): Promise<string> {
   if (!query.trim()) {
     return '❌ /ta membutuhkan aset. Contoh: /ta BBCA.JK, /ta kaspa, /ta USDIDR.';
   }
+  const clean = sanitizeQuery(query, QUERY_LIMITS.ta);
+  if (!clean.ok) return `❌ ${clean.error}`;
   const result = await executeSkill(
     'technical-analysis',
-    { symbol: query.trim() },
+    { symbol: clean.value },
     env,
     telegram,
     chatId,
-    userId,
+    usageKey,
     permissions,
   );
   if (result.success && result.factSheet) {
+    await incrementUsage(env.DB, usageKey, 'ta');
     return renderTechnicalTemplate(result.factSheet);
   }
   const reason = result.limitations?.[0] ?? 'Gagal menjalankan /ta';
   return `❌ ${escapeHtml(reason)}\n\nKetik /help untuk daftar perintah.`;
 }
 
-function formatRetryWait(seconds: number): string {
-  if (seconds >= 120) return `${Math.ceil(seconds / 60)} menit`;
-  return `${Math.max(1, seconds)} detik`;
+async function respondWithFund(
+  env: Env,
+  query: string,
+  telegram: TelegramClient,
+  chatId: number,
+  usageKey: string,
+  permissions: Permission[],
+): Promise<string> {
+  if (!query.trim()) {
+    return '❌ /fund membutuhkan kode atau nama reksa dana. Contoh: /fund KODE';
+  }
+  const clean = sanitizeQuery(query, QUERY_LIMITS.fund);
+  if (!clean.ok) return `❌ ${clean.error}`;
+  const result = await executeSkill(
+    'fund-research',
+    { symbol: clean.value },
+    env,
+    telegram,
+    chatId,
+    usageKey,
+    permissions,
+  );
+  if (result.success && result.factSheet) {
+    await incrementUsage(env.DB, usageKey, 'fund');
+    return renderFundTemplate(result.factSheet);
+  }
+  const reason = result.limitations?.[0] ?? 'Gagal mengambil data reksa dana';
+  return `❌ ${escapeHtml(reason)}\n\nKetik /help untuk daftar perintah.`;
 }
 
-function parsePositiveInt(raw: string | undefined, fallback: number): number {
-  const n = raw ? Number.parseInt(raw, 10) : Number.NaN;
-  return Number.isFinite(n) && n > 0 ? n : fallback;
+function renderFundTemplate(factSheet: FactSheet): string {
+  const computed = factSheet.computed ?? {};
+  const meta = factSheet.fund;
+  const currency = factSheet.asset.currency || 'IDR';
+  const formatNav = (value: number): string =>
+    currency === 'IDR'
+      ? `Rp${value.toLocaleString('id-ID', { minimumFractionDigits: 4, maximumFractionDigits: 4 })}`
+      : formatCurrency(value, currency);
+  const formatPct = (value: number): string =>
+    `${value > 0 ? '+' : ''}${formatNumber(value, 2)}%`;
+  const num = (key: string): number | undefined =>
+    typeof computed[key] === 'number' && Number.isFinite(computed[key]) ? computed[key] : undefined;
+
+  const lines: string[] = [];
+  lines.push(
+    `📈 <b>Reksa Dana: ${escapeHtml(factSheet.asset.symbol)}</b>${factSheet.asset.name ? ` — ${escapeHtml(factSheet.asset.name)}` : ''}`,
+  );
+  const asOf = factSheet.sources[0]?.asOf ?? factSheet.request.generatedAt;
+  lines.push(`🕒 ${escapeHtml(formatWib(asOf))}`);
+  if (meta?.fundType || meta?.manager) {
+    const details: string[] = [];
+    if (meta.fundType) details.push(`Jenis: ${escapeHtml(meta.fundType)}`);
+    if (meta.manager) details.push(`Manajer: ${escapeHtml(meta.manager)}`);
+    lines.push(`🗂️ ${details.join(' · ')}`);
+  }
+  lines.push('━━━━━━━━━━━━━━━━━━━━');
+
+  const latestNav = num('latestNav');
+  if (latestNav !== undefined) {
+    const datePart = meta?.latestDate ? ` per ${meta.latestDate}` : '';
+    lines.push(`💰 NAV terakhir: <b>${escapeHtml(formatNav(latestNav))}</b>${datePart}`);
+  } else {
+    lines.push('💰 NAV terakhir: tidak tersedia');
+  }
+  const changePct = num('changePct');
+  if (changePct !== undefined) {
+    lines.push(`📈 Perubahan harian: ${escapeHtml(formatPct(changePct))}`);
+  }
+  const returns: Array<[string, string]> = [
+    ['return30d', '30 hari'],
+    ['return90d', '90 hari'],
+    ['return365d', '1 tahun'],
+  ];
+  for (const [key, label] of returns) {
+    const value = num(key);
+    if (value !== undefined) lines.push(`📊 Return ${label}: ${escapeHtml(formatPct(value))}`);
+  }
+  const high = num('high52w');
+  const low = num('low52w');
+  if (high !== undefined && low !== undefined) {
+    lines.push(`🧭 Rentang 52 minggu: ${escapeHtml(formatNav(low))} – ${escapeHtml(formatNav(high))}`);
+  }
+  const navCount = num('navCount');
+  if (navCount !== undefined) {
+    lines.push(`🧮 Jumlah data NAV: ${navCount} titik`);
+  }
+
+  lines.push('━━━━━━━━━━━━━━━━━━━━');
+  const sources = factSheet.sources.length
+    ? factSheet.sources.map((s, i) => `[${i + 1}] ${escapeHtml(s.name)}`).join(' · ')
+    : 'tidak ada';
+  lines.push(`🔎 Sumber: ${sources}`);
+  for (const lim of factSheet.limitations.slice(0, 3)) {
+    lines.push(`⚠️ ${escapeHtml(lim.text)}`);
+  }
+  if (factSheet.failedProviders.length > 0) {
+    lines.push(`❗ Provider gagal: ${escapeHtml(factSheet.failedProviders.join(', '))}`);
+  }
+  lines.push('━━━━━━━━━━━━━━━━━━━━');
+  lines.push('Batas: riset informasi, <b>bukan nasihat keuangan</b>.');
+  return lines.join('\n');
 }
 
 /** Kirim Telegram; jika gagal, masukkan ke outbox D1 untuk dicoba ulang Cron. */
@@ -291,29 +416,49 @@ async function sendWithOutbox(
   return sent;
 }
 
-/** /discuss quick: rate limit + grounded LLM (target <1 detik untuk cache hangat). */
+/** /discuss quick: rate limit + kuota harian + grounded LLM (target <1 detik untuk cache hangat). */
 async function runRateLimitedDiscuss(
   env: Env,
   telegramUserId: number,
   query: string,
 ): Promise<string> {
-  // Cek rate limit dan ambil fact sheet (cache D1) paralel untuk menghemat ~25-35ms.
-  const ratePromise = checkRateLimit(env.DB, `tg:${telegramUserId}`, 'discuss', 20, 60);
+  const clean = sanitizeQuery(query, QUERY_LIMITS.discuss);
+  if (!clean.ok) return `❌ ${clean.error}`;
+  query = clean.value;
+  const usageKey = usageKeyFor(telegramUserId);
+  const rule = rateLimitRuleFor('discuss');
+  // Cek rate limit, kuota efektif, dan ambil fact sheet (cache D1) paralel.
+  const ratePromise = checkRateLimit(
+    env.DB,
+    usageKey,
+    rule.bucket,
+    rule.limit,
+    rule.windowSeconds,
+  );
+  const capsPromise = resolveBudgetCaps(env);
   const factPromise = buildDiscussFactSheet(env, query).catch(() => null);
-  const rate = await ratePromise;
+  const [rate, caps] = await Promise.all([ratePromise, capsPromise]);
   if (!rate.allowed) {
     void factPromise;
-    return `⏳ Batas /discuss tercapai (20/menit). Coba lagi dalam ${rate.retryAfterSeconds} detik.`;
+    log('warn', 'ratelimit.hit', {
+      command: 'discuss',
+      bucket: rule.bucket,
+      retryAfter: rate.retryAfterSeconds,
+    });
+    return rateLimitMessage(rate.retryAfterSeconds, rule);
+  }
+  const quota = await tryConsumeUserDailyQuota(env.DB, usageKey, 'discuss', caps.discussDaily);
+  if (!quota.allowed) {
+    void factPromise;
+    return `⏳ Kuota /discuss hari ini habis (${caps.discussDaily}×/hari). Coba lagi besok.`;
   }
   const prefetched = await factPromise;
   try {
-    const [result] = await Promise.all([
-      runDiscuss(env, query, {
-        mode: 'quick',
-        ...(prefetched ? { prefetched } : {}),
-      }),
-      incrementUsage(env.DB, `tg:${telegramUserId}`, 'discuss'),
-    ]);
+    const result = await runDiscuss(env, query, {
+      mode: 'quick',
+      globalDailyCap: caps.globalLlmDaily,
+      ...(prefetched ? { prefetched } : {}),
+    });
     return result.text;
   } catch (err) {
     log('error', 'discuss.failed', {
@@ -337,7 +482,8 @@ async function handleDeepCommand(
   updateId: number,
   startedAt: number,
 ): Promise<void> {
-  const question = args.trim();
+  const cleanQuestion = sanitizeQuery(args, QUERY_LIMITS.deep);
+  const question = cleanQuestion.ok ? cleanQuestion.value : '';
   const finish = async (reply: string, mode: string = 'deep') => {
     const sent = await sendWithOutbox(env, telegram, chatId, reply);
     await markMessage(env.DB, updateId, sent.ok ? 'processed' : 'failed', sent.ok ? undefined : sent.error);
@@ -358,38 +504,55 @@ async function handleDeepCommand(
   };
 
   if (!question) {
+    if (!cleanQuestion.ok && args.trim()) {
+      await finish(`❌ ${cleanQuestion.error}`);
+      return;
+    }
     await finish('❌ /deep membutuhkan pertanyaan. Contoh: /deep prospek BBCA jangka menengah');
     return;
   }
 
-  const rate = await checkRateLimit(env.DB, `tg:${telegramUserId}`, 'deep', 5, 600);
+  const usageKey = usageKeyFor(telegramUserId);
+  const rule = rateLimitRuleFor('deep');
+  const rate = await checkRateLimit(
+    env.DB,
+    usageKey,
+    rule.bucket,
+    rule.limit,
+    rule.windowSeconds,
+  );
   if (!rate.allowed) {
-    await finish(
-      `⏳ Batas /deep tercapai (5 per 10 menit). Coba lagi dalam ${formatRetryWait(rate.retryAfterSeconds)}.`,
-    );
+    log('warn', 'ratelimit.hit', {
+      command: 'deep',
+      bucket: rule.bucket,
+      retryAfter: rate.retryAfterSeconds,
+    });
+    await finish(rateLimitMessage(rate.retryAfterSeconds, rule));
     return;
   }
 
-  const cap = parsePositiveInt(env.DEEP_DAILY_CAP, 20);
-  const usedBefore = await getUsageToday(env.DB, userId, 'deep');
-  if (usedBefore >= cap) {
-    await finish(`⏳ Kuota /deep hari ini habis (${cap}×/hari). Coba lagi besok.`);
+  const caps = await resolveBudgetCaps(env);
+  const quota = await tryConsumeUserDailyQuota(env.DB, usageKey, 'deep', caps.deepDaily);
+  if (!quota.allowed) {
+    await finish(`⏳ Kuota /deep hari ini habis (${caps.deepDaily}×/hari). Coba lagi besok.`);
     return;
   }
-  const used = await incrementUsage(env.DB, userId, 'deep');
-  const usedShown = Math.max(usedBefore + 1, used, 1);
+  const usedShown = Math.min(Math.max(quota.count, 1), caps.deepDaily);
 
   // ACK dulu supaya pengguna tahu proses async sedang berjalan.
   const ack = await telegram.sendMessage(
     chatId,
-    `🧠 Analisis mendalam dimulai. Hasil dikirim setelah selesai (biasanya 5–20 detik).\nKuota /deep hari ini: ${Math.min(usedShown, cap)}/${cap}.`,
+    `🧠 Analisis mendalam dimulai. Hasil dikirim setelah selesai (biasanya 5–20 detik).\nKuota /deep hari ini: ${usedShown}/${caps.deepDaily}.`,
     { parseMode: 'HTML' },
   );
   if (!ack.ok) log('warn', 'deep.ack_failed', { updateId, error: ack.error });
 
   let reply: string;
   try {
-    const result = await runDiscuss(env, question, { mode: 'deep' });
+    const result = await runDiscuss(env, question, {
+      mode: 'deep',
+      globalDailyCap: caps.globalLlmDaily,
+    });
     reply = result.text;
     log('info', 'deep.completed', {
       updateId,
@@ -711,10 +874,34 @@ export async function researchHandler(
     return;
   }
 
-  let reply: string;
+  const usageKey = usageKeyFor(from.id);
+  const commandKey = parsed ? parsed.name : 'free_text';
+  const enforceRateLimit = async (): Promise<string | null> => {
+    const rule = rateLimitRuleFor(commandKey);
+    const rate = await checkRateLimit(
+      env.DB,
+      usageKey,
+      rule.bucket,
+      rule.limit,
+      rule.windowSeconds,
+    );
+    if (rate.allowed) return null;
+    log('warn', 'ratelimit.hit', {
+      updateId: update.update_id,
+      command: commandKey,
+      bucket: rule.bucket,
+      retryAfter: rate.retryAfterSeconds,
+    });
+    return rateLimitMessage(rate.retryAfterSeconds, rule);
+  };
 
-  if (!parsed) {
-    reply = await handleFreeText(env, text, deps, msg.chat.id, user.id, effectivePermissions);
+  let reply: string;
+  const limited = parsed?.name === 'discuss' ? null : await enforceRateLimit();
+
+  if (limited) {
+    reply = limited;
+  } else if (!parsed) {
+    reply = await handleFreeText(env, text, deps, msg.chat.id, usageKey, effectivePermissions);
   } else if (parsed.name === 'start') {
     reply = startText(user.display_name ?? user.username ?? 'kamu');
   } else if (parsed.name === 'help') {
@@ -722,15 +909,25 @@ export async function researchHandler(
   } else if (parsed.name === 'whoami') {
     reply = whoamiText(user, effectivePermissions);
   } else if (parsed.name === 'research') {
-    reply = await respondWithResearch(env, parsed.args, deps.telegram, msg.chat.id, user.id, effectivePermissions);
+    reply = await respondWithResearch(env, parsed.args, deps.telegram, msg.chat.id, usageKey, effectivePermissions);
   } else if (parsed.name === 'news') {
-    reply = await respondWithNews(env, parsed.args || 'market', deps.telegram, msg.chat.id, user.id, effectivePermissions);
+    reply = await respondWithNews(env, parsed.args || 'market', deps.telegram, msg.chat.id, usageKey, effectivePermissions);
   } else if (parsed.name === 'ta') {
-    reply = await respondWithTa(env, parsed.args, deps.telegram, msg.chat.id, user.id, effectivePermissions);
+    reply = await respondWithTa(env, parsed.args, deps.telegram, msg.chat.id, usageKey, effectivePermissions);
+  } else if (parsed.name === 'fund') {
+    reply = await respondWithFund(env, parsed.args, deps.telegram, msg.chat.id, usageKey, effectivePermissions);
   } else if (parsed.name === 'discuss') {
     reply = discussPromise
       ? await discussPromise
       : await runRateLimitedDiscuss(env, from.id, parsed.args);
+  } else if (ADMIN_COMMANDS.has(parsed.name as AdminCommand)) {
+    reply = await handleAdminCommand(
+      env,
+      user,
+      effectivePermissions,
+      parsed.name as AdminCommand,
+      parsed.args,
+    );
   } else if (parsed.name === 'status') {
     reply = user.role === 'owner'
       ? await buildStatusText(env)
@@ -768,7 +965,7 @@ async function handleFreeText(
   text: string,
   deps: { telegram: TelegramClient },
   chatId: number,
-  userId: string,
+  usageKey: string,
   permissions: Permission[],
 ): Promise<string> {
   const lower = text.trim().toLowerCase();
@@ -782,24 +979,29 @@ async function handleFreeText(
   }
   const m = /^(riset|research)\s+(.+)$/i.exec(text);
   if (m) {
-    return respondWithResearch(env, m[2]!, deps.telegram, chatId, userId, permissions);
+    return respondWithResearch(env, m[2]!, deps.telegram, chatId, usageKey, permissions);
   }
   const n = /^(berita|news)\s+(.+)$/i.exec(text);
   if (n) {
-    return respondWithNews(env, n[2]!, deps.telegram, chatId, userId, permissions);
+    return respondWithNews(env, n[2]!, deps.telegram, chatId, usageKey, permissions);
   }
   const t = /^(ta|analisis teknikal)\s+(.+)$/i.exec(text);
   if (t) {
-    return respondWithTa(env, t[2]!, deps.telegram, chatId, userId, permissions);
+    return respondWithTa(env, t[2]!, deps.telegram, chatId, usageKey, permissions);
+  }
+  const f = /^(fund|reksa dana)\s+(.+)$/i.exec(text);
+  if (f) {
+    return respondWithFund(env, f[2]!, deps.telegram, chatId, usageKey, permissions);
   }
   if (!/\s/.test(text) && text.length >= 2) {
-    return respondWithResearch(env, text, deps.telegram, chatId, userId, permissions);
+    return respondWithResearch(env, text, deps.telegram, chatId, usageKey, permissions);
   }
   return [
     'Saya hanya bisa memproses beberapa bentuk:',
     '• /research <aset> (mis. /research BBCA.JK, /research kaspa)',
     '• /news <topik> (mis. /news saham di amerika)',
     '• /ta <aset> (mis. /ta BBCA.JK)',
+    '• /fund <kode> (reksa dana, mis. /fund KODE)',
     '• /discuss <pertanyaan> (mis. /discuss di kondisi market koin apa yang naik)',
     '• /deep <pertanyaan> (analisis mendalam, async)',
     'Ketik /help untuk daftar perintah.',

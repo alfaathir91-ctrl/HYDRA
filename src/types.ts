@@ -9,8 +9,14 @@ export interface Env {
   /** Opsional: override nama model tanpa deploy ulang kode. */
   GEMINI_MODEL?: string;
   GROQ_MODEL?: string;
+  /** Opsional: kuota harian /discuss per pengguna (default 100). */
+  DISCUSS_DAILY_CAP?: string;
   /** Opsional: kuota harian /deep per pengguna (default 20). */
   DEEP_DAILY_CAP?: string;
+  /** Opsional: batas panggilan LLM global per hari (default 100). */
+  LLM_GLOBAL_DAILY_CALLS?: string;
+  /** Hanya untuk development lokal: izinkan webhook tanpa secret. */
+  ALLOW_INSECURE_WEBHOOK?: string;
 }
 
 export type Role = 'owner' | 'trusted';
@@ -37,6 +43,12 @@ export interface DataEnvelope<T = unknown> {
   note?: string;
   /** Peringatan non-fatal, mis. STALE_CACHE saat provider gagal. */
   warning?: string;
+  /** Alasan data stale dipakai. */
+  staleReason?: 'provider_error' | 'circuit_open' | 'cache';
+  /** Waktu data cache terakhir diambil (ISO) untuk data stale. */
+  staleSince?: string;
+  /** Umur data cache (detik) saat dikembalikan. */
+  ageSeconds?: number;
   cached?: boolean;
 }
 
@@ -51,6 +63,16 @@ export interface GroundedFact {
 export interface FactSheet {
   request: { id: string; command: string; locale: string; generatedAt: string };
   asset: { symbol: string; name?: string; assetClass: AssetClass; currency: string };
+  /** Metadata reksa dana (untuk /fund); bukan bagian dari perhitungan numerik. */
+  fund?: {
+    code: string;
+    name: string;
+    fundType?: string;
+    manager?: string;
+    latestDate: string;
+    navCount: number;
+    matchCount: number;
+  };
   indicators?: { bars: number; sma20?: number; rsi14?: number };
   computed: Record<string, number>;
   sources: SourceRef[];

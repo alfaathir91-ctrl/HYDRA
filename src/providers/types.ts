@@ -1,13 +1,4 @@
-import type { DataEnvelope, FactSheet, SourceRef, Candle, Quote, IndicatorSet, Limitation, AssetClass } from '../types';
-
-export type Freshness = 'live' | 'delayed' | 'eod' | 'stale';
-
-export type QualityFlag =
-  | 'unofficial'
-  | 'partial'
-  | 'estimated'
-  | 'delayed'
-  | 'manual';
+import type { AssetClass, DataEnvelope } from '../types';
 
 export interface ProviderRequest {
   symbol: string;

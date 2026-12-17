@@ -51,31 +51,49 @@ export function verifyWebhookSecret(provided: string | undefined, expected: stri
 export function parseUpdate(raw: unknown): TelegramUpdate | null {
   if (!raw || typeof raw !== 'object') return null;
   const update = raw as Record<string, unknown>;
-  if (typeof update.update_id !== 'number') return null;
+  if (
+    typeof update.update_id !== 'number' ||
+    !Number.isSafeInteger(update.update_id) ||
+    update.update_id < 0
+  ) {
+    return null;
+  }
 
   const message = update.message;
   if (!message || typeof message !== 'object') return { update_id: update.update_id };
 
   const m = message as Record<string, unknown>;
   const chat = m.chat as Record<string, unknown> | undefined;
-  if (!chat || typeof chat.id !== 'number' || typeof chat.type !== 'string') return null;
+  if (
+    !chat ||
+    typeof chat.id !== 'number' ||
+    !Number.isSafeInteger(chat.id) ||
+    typeof chat.type !== 'string' ||
+    !['private', 'group', 'supergroup', 'channel'].includes(chat.type)
+  ) {
+    return null;
+  }
 
   const from = m.from as Record<string, unknown> | undefined;
+  const fromId = from?.id;
   const telegramUser: TelegramUser | undefined =
-    from && typeof from.id === 'number'
+    typeof fromId === 'number' && Number.isSafeInteger(fromId) && fromId > 0
       ? {
-          id: from.id,
-          is_bot: from.is_bot === true,
-          first_name: typeof from.first_name === 'string' ? from.first_name : undefined,
-          username: typeof from.username === 'string' ? from.username : undefined,
+          id: fromId,
+          is_bot: from?.is_bot === true,
+          first_name: typeof from?.first_name === 'string' ? from.first_name.slice(0, 128) : undefined,
+          username: typeof from?.username === 'string' ? from.username.slice(0, 64) : undefined,
         }
       : undefined;
+
+  const messageId = typeof m.message_id === 'number' && Number.isSafeInteger(m.message_id) ? m.message_id : 0;
+  const date = typeof m.date === 'number' && Number.isFinite(m.date) ? m.date : 0;
 
   return {
     update_id: update.update_id,
     message: {
-      message_id: typeof m.message_id === 'number' ? m.message_id : 0,
-      date: typeof m.date === 'number' ? m.date : 0,
+      message_id: messageId,
+      date,
       text: typeof m.text === 'string' ? m.text : undefined,
       chat: { id: chat.id, type: chat.type },
       from: telegramUser,

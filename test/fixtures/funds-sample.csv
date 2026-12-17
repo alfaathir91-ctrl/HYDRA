@@ -1,0 +1,6 @@
+code,name,fund_type,manager,date,nav
+IDX30,"Reksa Dana Indeks IDX30, Kelas A",indeks,Manajer A,2026-12-15,1234.5678
+IDX30,"Reksa Dana Indeks IDX30, Kelas A",indeks,Manajer A,2026-12-16,1250.1234
+IDX30,"Reksa Dana Indeks IDX30, Kelas A",indeks,Manajer A,2026-12-17,1260.5
+MMF01,Pasar Uang Prima,pasar uang,Manajer B,2026-12-16,1050.25
+MMF01,Pasar Uang Prima,pasar uang,Manajer B,2026-12-17,1050.5

@@ -12,7 +12,12 @@ export type CommandName =
   | 'ta'
   | 'discuss'
   | 'deep'
+  | 'fund'
   | 'status'
+  | 'users'
+  | 'audit'
+  | 'killswitch'
+  | 'budget'
   | 'unknown';
 
 export interface ParsedCommand {
@@ -45,8 +50,18 @@ export function parseCommand(text: string): ParsedCommand | null {
       return { name: 'discuss', raw, args };
     case 'deep':
       return { name: 'deep', raw, args };
+    case 'fund':
+      return { name: 'fund', raw, args };
     case 'status':
       return { name: 'status', raw, args };
+    case 'users':
+      return { name: 'users', raw, args };
+    case 'audit':
+      return { name: 'audit', raw, args };
+    case 'killswitch':
+      return { name: 'killswitch', raw, args };
+    case 'budget':
+      return { name: 'budget', raw, args };
     default:
       return { name: 'unknown', raw, args };
   }
@@ -81,9 +96,20 @@ export function helpText(role: Role): string {
     '/ta &lt;aset&gt; — analisis teknikal aset apa pun. Contoh: /ta BBCA.JK, /ta kaspa',
     '/discuss &lt;pertanyaan&gt; — diskusi cepat berbasis data, mis. /discuss di kondisi market koin apa yang naik',
     '/deep &lt;pertanyaan&gt; — analisis mendalam (async, beberapa detik), mis. /deep prospek BBCA jangka menengah',
+    '/fund &lt;kode/nama&gt; — riset reksa dana dari dataset NAV internal. Contoh: /fund KODE',
     '/status — status model, cache, dan sistem (owner)',
   ];
-  lines.push('', 'Format umum: /research <aset>, /news <topik>, /ta <aset>. Bisa mengetik simbol/ticker apa pun tanpa batas daftar.');
+  if (role === 'owner') {
+    lines.push(
+      '',
+      '<b>Admin (owner)</b>',
+      '/users — daftar pengguna; /users add|suspend|activate|remove &lt;telegram_id&gt;',
+      '/audit [n] — log audit terbaru',
+      '/killswitch [on|off|status] — hentikan sementara akses non-owner',
+      '/budget [set &lt;discuss|deep|global&gt; &lt;n&gt; | reset [jenis]] — kuota harian',
+    );
+  }
+  lines.push('', 'Format umum: /research <aset>, /news <topik>, /ta <aset>, /fund <kode>. Bisa mengetik simbol/ticker apa pun tanpa batas daftar.');
   lines.push('', 'Batas: riset informasi, bukan nasihat keuangan.');
   return lines.join('\n');
 }
