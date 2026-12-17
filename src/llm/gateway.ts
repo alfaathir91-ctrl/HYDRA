@@ -33,6 +33,7 @@ export class GeminiGateway implements LlmGateway {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000),
     });
 
     if (!res.ok) {
@@ -78,6 +79,7 @@ export class GroqGateway implements LlmGateway {
         Authorization: `Bearer ${this.apiKey}`,
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) {
       const txt = await res.text();
