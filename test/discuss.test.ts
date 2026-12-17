@@ -77,9 +77,16 @@ describe('parseDiscussResponse', () => {
     });
   });
 
-  it('rejects invalid JSON and invalid fact ids', () => {
+  it('rejects invalid JSON and normalizes sloppy fact ids', () => {
     expect(parseDiscussResponse('not json').ok).toBe(false);
-    expect(parseDiscussResponse('{"answer":"x","facts":["X1"]}').ok).toBe(false);
+    // Array "facts" adalah petunjuk: bentuk umum dinormalisasi, sampah diabaikan.
+    expect(parseDiscussResponse('{"answer":"x","facts":["X1"]}')).toMatchObject({
+      ok: true,
+      value: { facts: [] },
+    });
+    expect(
+      parseDiscussResponse('{"answer":"x","facts":["F01","[F2]","F1, F3",3,"F3"]}'),
+    ).toMatchObject({ ok: true, value: { facts: ['F1', 'F2', 'F3'] } });
   });
 });
 
