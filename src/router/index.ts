@@ -4,11 +4,13 @@ import type { TelegramClient } from '../telegram/client';
 import { PERMISSIONS } from '../auth/permissions';
 import type { Permission } from '../auth/permissions';
 import { escapeHtml } from '../telegram/format';
+import { log } from '../lib/logger';
 import { GeminiGateway, GroqGateway } from '../llm/gateway';
 import type { LlmGateway } from '../llm/gateway';
 
 import { getUserByTelegramId, listPermissions, touchLastSeen, upsertOwner } from '../db/repositories/users';
-import { ensureChat, claimUpdate, markMessage } from '../db/repositories/messages';
+import type { DbUser } from '../db/repositories/users';
+import { claimUpdateWithChat, markMessage } from '../db/repositories/messages';
 import { audit } from '../db/repositories/audit';
 import { isKillswitchOn } from '../db/repositories/config';
 import { helpText, startText, whoamiText, parseCommand } from '../router/commands';
@@ -258,25 +260,40 @@ async function respondWithDiscuss(
   }
   const question = query.trim() || 'Halo, apa yang bisa kamu diskusikan?';
   const systemPrompt =
-    'Kamu adalah asisten riset keuangan privat HYDRA. Jawab pertanyaan pengguna dalam bahasa Indonesia. Batasan: jangan memberi rekomendasi beli/sell, jangan memprediksi harga dengan kepastian, jangan mengklaim ada koin yang pasti naik/turun. Gunakan fakta yang relevan bila ada. Akhiri jawaban dengan: "Batas: riset informasi, bukan nasihat keuangan."';
+    'Kamu adalah asisten riset keuangan privat HYDRA. Jawab pertanyaan pengguna dalam bahasa Indonesia secara sangat ringkas, maksimal 50 kata. Batasan: jangan memberi rekomendasi beli/sell, jangan memprediksi harga dengan kepastian, jangan mengklaim ada koin yang pasti naik/turun. Gunakan fakta yang relevan bila ada. Akhiri jawaban dengan: "Batas: riset informasi, bukan nasihat keuangan."';
   const llmReq: LlmRequest = {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: question },
     ],
+    maxTokens: 160,
+    temperature: 0.4,
   };
   let lastError: string | undefined;
   for (const gateway of candidates) {
+    const route = gateway.route('synthesis');
+    const t0 = Date.now();
     try {
-      const route = gateway.route('synthesis');
       const result = await gateway.complete(route, llmReq);
       let text = result.text.trim();
+      log('info', 'discuss.llm_ok', {
+        provider: route.provider,
+        model: result.model ?? route.model,
+        ms: Date.now() - t0,
+        chars: text.length,
+      });
       if (!/bukan nasihat keuangan/i.test(text)) {
         text += '\n\nBatas: riset informasi, bukan nasihat keuangan.';
       }
       return `💬 Diskusi: ${escapeHtml(text)}`;
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'unknown';
+      log('warn', 'discuss.llm_failed', {
+        provider: route.provider,
+        model: route.model,
+        ms: Date.now() - t0,
+        error: lastError.slice(0, 160),
+      });
     }
   }
   return `❌ Gagal menjawab pertanyaan (LLM error): ${escapeHtml(lastError ?? 'unknown')}`;
@@ -486,27 +503,43 @@ export async function researchHandler(
   const msg = update.message;
   if (!msg || !msg.from || msg.from.is_bot || msg.chat.type !== 'private') return;
 
+  const startedAt = Date.now();
   const from = msg.from;
   const text = (msg.text ?? '').slice(0, 2000).trim();
   if (!text) return;
 
   const parsed = parseCommand(text);
-  const chatRowId = await ensureChat(env.DB, msg.chat.id, 'private', null);
-
-  const claimed = await claimUpdate(env.DB, {
-    updateId: update.update_id,
-    chatId: chatRowId,
-    userId: null,
-    command: parsed ? `/${parsed.raw}` : null,
-  });
-  if (!claimed) return; // duplikat delivery Telegram
 
   // Auth: owner otomatis terdaftar; user lain harus ada di allowlist D1.
   const ownerId = Number(env.OWNER_TELEGRAM_ID);
   const isOwner = Number.isFinite(ownerId) && ownerId > 0 && from.id === ownerId;
 
-  let user = await getUserByTelegramId(env.DB, from.id);
-  if (isOwner) user = await upsertOwner(env.DB, from.id, from.username, from.first_name);
+  // Klaim update, upsert owner, dan LLM /discuss berjalan paralel.
+  // LLM dimulai paling awal agar latensi total ~= waktu LLM + kirim Telegram.
+  const discussPromise =
+    isOwner && parsed?.name === 'discuss'
+      ? respondWithDiscuss(env, parsed.args).catch(() => '❌ Gagal menjawab pertanyaan.')
+      : undefined;
+  const claimPromise = claimUpdateWithChat(env.DB, {
+    updateId: update.update_id,
+    telegramChatId: msg.chat.id,
+    type: 'private',
+    command: parsed ? `/${parsed.raw}` : null,
+  });
+  const ownerPromise = isOwner
+    ? upsertOwner(env.DB, from.id, from.username, from.first_name).catch(() => null)
+    : undefined;
+
+  const claimed = await claimPromise;
+  if (!claimed) return; // duplikat delivery Telegram
+
+  let user: DbUser | null;
+  if (ownerPromise) {
+    // upsertOwner sekaligus memperbarui last_seen_at: satu query, tanpa SELECT ganda.
+    user = await ownerPromise;
+  } else {
+    user = await getUserByTelegramId(env.DB, from.id);
+  }
 
   if (!user || user.status !== 'active') {
     const denied = 'Bot ini privat dan hanya bisa dipakai pengguna yang diizinkan.';
@@ -521,19 +554,25 @@ export async function researchHandler(
     return;
   }
 
-  await touchLastSeen(env.DB, user.id);
-  await audit(env.DB, { actorId: user.id, action: 'auth.allowed' });
+  // Audit tidak ditunggu di jalur kritis; diselesaikan sebelum handler selesai.
+  const auditPromise = audit(env.DB, { actorId: user.id, action: 'auth.allowed' }).catch(
+    () => undefined,
+  );
 
-  if ((await isKillswitchOn(env.DB)) && user.role !== 'owner') {
-    const ks = 'Layanan sedang dihentikan sementara oleh admin.';
-    await deps.telegram.sendMessage(msg.chat.id, ks, { parseMode: 'HTML' });
-    await markMessage(env.DB, update.update_id, 'denied', 'KILLSWITCH');
-    return;
+  if (user.role !== 'owner') {
+    if (await isKillswitchOn(env.DB)) {
+      const ks = 'Layanan sedang dihentikan sementara oleh admin.';
+      await deps.telegram.sendMessage(msg.chat.id, ks, { parseMode: 'HTML' });
+      await markMessage(env.DB, update.update_id, 'denied', 'KILLSWITCH');
+      await auditPromise;
+      return;
+    }
+    await touchLastSeen(env.DB, user.id);
   }
 
-  const permissions = await listPermissions(env.DB, user.id);
-  const effectivePermissions: Permission[] =
-    user.role === 'owner' ? [...PERMISSIONS] : permissions;
+  const permissions =
+    user.role === 'owner' ? [...PERMISSIONS] : await listPermissions(env.DB, user.id);
+  const effectivePermissions: Permission[] = permissions;
 
   let reply: string;
 
@@ -552,18 +591,32 @@ export async function researchHandler(
   } else if (parsed.name === 'ta') {
     reply = await respondWithTa(env, parsed.args, deps.telegram, msg.chat.id, user.id, effectivePermissions);
   } else if (parsed.name === 'discuss') {
-    reply = await respondWithDiscuss(env, parsed.args);
+    reply = discussPromise ? await discussPromise : await respondWithDiscuss(env, parsed.args);
   } else {
     reply = `Perintah /${escapeHtml(parsed.raw)} belum tersedia. Ketik /help.`;
   }
 
   const sent = await deps.telegram.sendMessage(msg.chat.id, reply, { parseMode: 'HTML' });
+  const repliedMs = Date.now() - startedAt;
+  log('info', 'webhook.replied', {
+    updateId: update.update_id,
+    command: parsed ? parsed.name : 'free_text',
+    ms: repliedMs,
+    sent: sent.ok,
+  });
   await markMessage(
     env.DB,
     update.update_id,
     sent.ok ? 'processed' : 'failed',
     sent.ok ? undefined : sent.error,
   );
+  await auditPromise;
+  log('info', 'webhook.processed', {
+    updateId: update.update_id,
+    command: parsed ? parsed.name : 'free_text',
+    ms: Date.now() - startedAt,
+    sent: sent.ok,
+  });
 }
 
 async function handleFreeText(

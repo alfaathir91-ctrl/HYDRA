@@ -35,19 +35,19 @@ export async function upsertOwner(
   displayName?: string,
 ): Promise<DbUser> {
   const now = nowIso();
-  await db
+  const user = await db
     .prepare(
       `INSERT INTO users (id, telegram_id, username, display_name, role, status, locale, created_at, updated_at, last_seen_at)
        VALUES (?1, ?2, ?3, ?4, 'owner', 'active', 'id', ?5, ?5, ?5)
        ON CONFLICT(telegram_id) DO UPDATE SET
          role = 'owner', status = 'active',
          username = excluded.username, display_name = excluded.display_name,
-         updated_at = excluded.updated_at, last_seen_at = excluded.last_seen_at`,
+         updated_at = excluded.updated_at, last_seen_at = excluded.last_seen_at
+       RETURNING ${USER_COLUMNS}`,
     )
     .bind(crypto.randomUUID(), telegramId, username ?? null, displayName ?? null, now)
-    .run();
+    .first<DbUser>();
 
-  const user = await getUserByTelegramId(db, telegramId);
   if (!user) throw new Error('owner upsert failed');
   return user;
 }

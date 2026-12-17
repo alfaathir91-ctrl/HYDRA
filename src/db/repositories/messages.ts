@@ -25,6 +25,41 @@ export async function ensureChat(
   return id;
 }
 
+export interface ClaimWithChatInput {
+  updateId: number;
+  telegramChatId: number;
+  type: ChatType;
+  command: string | null;
+}
+
+/**
+ * Pastikan chat ada dan klaim update dalam satu round trip D1.
+ * Returns false when the update is a duplicate.
+ */
+export async function claimUpdateWithChat(
+  db: D1Database,
+  input: ClaimWithChatInput,
+): Promise<boolean> {
+  const now = nowIso();
+  const results = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO chats (id, telegram_chat_id, type, user_id, created_at)
+         VALUES (?1, ?2, ?3, NULL, ?4)
+         ON CONFLICT(telegram_chat_id) DO NOTHING`,
+      )
+      .bind(crypto.randomUUID(), input.telegramChatId, input.type, now),
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO messages (id, update_id, chat_id, user_id, direction, command, status, created_at)
+         SELECT ?1, ?2, id, NULL, 'in', ?3, 'received', ?4
+         FROM chats WHERE telegram_chat_id = ?5`,
+      )
+      .bind(crypto.randomUUID(), input.updateId, input.command, now, input.telegramChatId),
+  ]);
+  return (results[1]?.meta.changes ?? 0) > 0;
+}
+
 export interface ClaimUpdateInput {
   updateId: number;
   chatId: string;

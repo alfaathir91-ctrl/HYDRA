@@ -16,24 +16,37 @@ export class GeminiGateway implements LlmGateway {
   constructor(public readonly apiKey: string) {}
 
   route(task: 'intent' | 'synthesis' | 'repair'): ModelRoute {
-    return { model: 'gemini-2.0-flash', provider: 'gemini' };
+    return { model: 'gemini-2.5-flash-lite', provider: 'gemini' };
   }
 
   async complete(route: ModelRoute, req: LlmRequest): Promise<LlmResult> {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${route.model}:generateContent?key=${this.apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${route.model}:generateContent`;
+    const systemParts = req.messages
+      .filter((m) => m.role === 'system')
+      .map((m) => ({ text: m.content }));
+    const contents = req.messages
+      .filter((m) => m.role !== 'system')
+      .map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }],
+      }));
     const payload = {
-      contents: req.messages.map((m) => ({ role: m.role, parts: [{ text: m.content }] })),
+      contents,
+      ...(systemParts.length > 0 ? { systemInstruction: { parts: systemParts } } : {}),
       generationConfig: {
-        maxOutputTokens: req.maxTokens,
+        ...(req.maxTokens !== undefined ? { maxOutputTokens: req.maxTokens } : {}),
         temperature: req.temperature ?? 0.7,
       },
     };
 
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': this.apiKey,
+      },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(3500),
     });
 
     if (!res.ok) {
@@ -42,14 +55,16 @@ export class GeminiGateway implements LlmGateway {
     }
 
     const data = (await res.json()) as any;
-    const text =
-      data.candidates?.[0]?.content?.parts?.[0]?.text ??
-      data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+    const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
 
     return {
       text,
-      usage: data.usageMetrics ?? { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-      model: data.model ?? route.model,
+      usage: {
+        promptTokens: data.usageMetadata?.promptTokenCount ?? 0,
+        completionTokens: data.usageMetadata?.candidatesTokenCount ?? 0,
+        totalTokens: data.usageMetadata?.totalTokenCount ?? 0,
+      },
+      model: data.modelVersion ?? route.model,
     };
   }
 }
@@ -57,7 +72,7 @@ export class GeminiGateway implements LlmGateway {
 export class GroqGateway implements LlmGateway {
   constructor(
     public readonly apiKey: string,
-    public readonly model: string = 'llama-3.1-8b-instant',
+    public readonly model: string = 'openai/gpt-oss-20b',
   ) {}
 
   route(task: 'intent' | 'synthesis' | 'repair'): ModelRoute {
@@ -66,12 +81,14 @@ export class GroqGateway implements LlmGateway {
 
   async complete(route: ModelRoute, req: LlmRequest): Promise<LlmResult> {
     const url = 'https://api.groq.com/openai/v1/chat/completions';
-    const payload = {
+    const payload: Record<string, unknown> = {
       model: route.model,
       messages: req.messages,
       max_tokens: req.maxTokens ?? 512,
       temperature: req.temperature ?? 0.7,
     };
+    // gpt-oss di Groq mendukung reasoning_effort; "low" memangkas waktu jawab.
+    if (route.model.includes('gpt-oss')) payload.reasoning_effort = 'low';
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -79,7 +96,7 @@ export class GroqGateway implements LlmGateway {
         Authorization: `Bearer ${this.apiKey}`,
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(3500),
     });
     if (!res.ok) {
       const txt = await res.text();
