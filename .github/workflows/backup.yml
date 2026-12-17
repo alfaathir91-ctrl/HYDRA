@@ -1,9 +1,8 @@
 name: D1 Backup
 
 on:
-  schedule:
-    # 01:00 WIB (18:00 UTC) setiap hari.
-    - cron: '0 18 * * *'
+  # Jadwal harian dinonaktifkan sampai secrets CI (CLOUDFLARE_API_TOKEN,
+  # CLOUDFLARE_ACCOUNT_ID) dipasang; backup manual: npm run backup:d1.
   workflow_dispatch:
 
 jobs:

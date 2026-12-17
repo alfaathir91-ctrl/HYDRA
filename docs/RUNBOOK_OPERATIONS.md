@@ -162,10 +162,13 @@ Jika cron tampak tidak jalan:
 
 ## 8. Backup & restore drill
 
-- Backup otomatis harian: `.github/workflows/backup.yml` (18:00 UTC / 01:00
-  WIB), meng-export D1 remote ke `backups/*.sql` lalu upload artifact dengan
-  retensi 14 hari. Butuh GitHub secrets `CLOUDFLARE_API_TOKEN` dan
-  `CLOUDFLARE_ACCOUNT_ID` (token cukup izin D1 read/export untuk akun tersebut).
+- Backup otomatis harian via `.github/workflows/backup.yml` (18:00 UTC / 01:00
+  WIB) saat ini **nonaktif** sampai GitHub secrets `CLOUDFLARE_API_TOKEN` dan
+  `CLOUDFLARE_ACCOUNT_ID` dipasang; workflow tetap bisa dijalankan manual
+  (`workflow_dispatch`). Selama itu, backup dilakukan manual dengan
+  `npm run backup:d1` (jadwalkan sendiri bila perlu). Saat aktif, workflow
+  meng-export D1 remote ke `backups/*.sql` lalu upload artifact dengan retensi
+  14 hari. Token cukup izin D1 read/export untuk akun tersebut.
 - Backup manual: `npm run backup:d1` (opsional argumen path output). File backup
   berisi data privat (user, audit, pesan) — jangan commit, jangan cetak isinya,
   simpan terenkripsi sesuai kebijakan penyimpanan.
