@@ -974,7 +974,7 @@ async function handleFreeText(
     return [
       `Halo! Saya <b>HYDRA</b>, asisten riset keuangan privat untuk saham (IDX & global), forex, reksa dana, komoditas, indeks, dan kripto.`,
       '',
-      'Ketik /help untuk daftar perintah, atau /research <aset>, /news <topik>, /ta <aset>.',
+      'Ketik /help untuk daftar perintah, atau /research &lt;aset&gt;, /news &lt;topik&gt;, /ta &lt;aset&gt;.',
     ].join('\n');
   }
   const m = /^(riset|research)\s+(.+)$/i.exec(text);
@@ -998,12 +998,12 @@ async function handleFreeText(
   }
   return [
     'Saya hanya bisa memproses beberapa bentuk:',
-    '• /research <aset> (mis. /research BBCA.JK, /research kaspa)',
-    '• /news <topik> (mis. /news saham di amerika)',
-    '• /ta <aset> (mis. /ta BBCA.JK)',
-    '• /fund <kode> (reksa dana, mis. /fund KODE)',
-    '• /discuss <pertanyaan> (mis. /discuss di kondisi market koin apa yang naik)',
-    '• /deep <pertanyaan> (analisis mendalam, async)',
+    '• /research &lt;aset&gt; (mis. /research BBCA.JK, /research kaspa)',
+    '• /news &lt;topik&gt; (mis. /news saham di amerika)',
+    '• /ta &lt;aset&gt; (mis. /ta BBCA.JK)',
+    '• /fund &lt;kode&gt; (reksa dana, mis. /fund KODE)',
+    '• /discuss &lt;pertanyaan&gt; (mis. /discuss di kondisi market koin apa yang naik)',
+    '• /deep &lt;pertanyaan&gt; (analisis mendalam, async)',
     'Ketik /help untuk daftar perintah.',
   ].join('\n');
 }

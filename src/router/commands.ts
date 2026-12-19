@@ -81,7 +81,7 @@ export function startText(displayName: string): string {
     'Yang tidak saya lakukan: memberi rekomendasi beli/jual, mengeksekusi order, atau mengelola wallet.',
     '',
     'Ketik /help untuk daftar perintah.',
-    'Format umum: /research <aset>, /news <topik>, /ta <aset>. Contoh: /research kaspa, /research USDIDR, /research AAPL, /news saham di amerika, /ta BBCA.JK',
+    'Format umum: /research &lt;aset&gt;, /news &lt;topik&gt;, /ta &lt;aset&gt;. Contoh: /research kaspa, /research USDIDR, /research AAPL, /news saham di amerika, /ta BBCA.JK',
   ].join('\n');
 }
 
@@ -109,7 +109,7 @@ export function helpText(role: Role): string {
       '/budget [set &lt;discuss|deep|global&gt; &lt;n&gt; | reset [jenis]] — kuota harian',
     );
   }
-  lines.push('', 'Format umum: /research <aset>, /news <topik>, /ta <aset>, /fund <kode>. Bisa mengetik simbol/ticker apa pun tanpa batas daftar.');
+  lines.push('', 'Format umum: /research &lt;aset&gt;, /news &lt;topik&gt;, /ta &lt;aset&gt;, /fund &lt;kode&gt;. Bisa mengetik simbol/ticker apa pun tanpa batas daftar.');
   lines.push('', 'Batas: riset informasi, bukan nasihat keuangan.');
   return lines.join('\n');
 }
