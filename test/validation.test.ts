@@ -81,6 +81,19 @@ describe('citations, disclaimer, timestamp, PII', () => {
     expect(validatePII('email saya a@b.co').some((v) => v.code === 'PII')).toBe(true);
     expect(validatePII('Harga Rp5.725').some((v) => v.code === 'PII')).toBe(false);
   });
+
+  it('does not flag long numbers or decimals as phone numbers', () => {
+    // Angka panjang tanpa pemisah (mis. kapitalisasi/volume) bukan nomor telepon.
+    expect(validatePII('Kapitalisasi 1700000000000').some((v) => v.code === 'PII')).toBe(false);
+    expect(validatePII('Rasio 0,12345678').some((v) => v.code === 'PII')).toBe(false);
+    expect(validatePII('+62 812-3456-7890').some((v) => v.code === 'PII')).toBe(false);
+    // Nominal/harga panjang setelah koma juga bukan PII.
+    expect(validatePII('diperdagangkan pada harga $1,0000000000').some((v) => v.code === 'PII')).toBe(false);
+    expect(validatePII('kapitalisasi $1,700000000000').some((v) => v.code === 'PII')).toBe(false);
+    // Nomor Indonesia yang wajar tetap terdeteksi.
+    expect(validatePII('tel 081234567890').some((v) => v.code === 'PII')).toBe(true);
+    expect(validatePII('tel 0211234567').some((v) => v.code === 'PII')).toBe(true);
+  });
 });
 
 describe('validateNumericInFactSheet', () => {

@@ -139,8 +139,9 @@ export function classifyDiscussQuestion(question: string): DiscussIntent {
 
   // 5) Pertanyaan kondisi market kripto (tanpa koin spesifik)
   const cryptoWord = /\b(koin|kripto|crypto|coin|altcoin|token)\b/i.test(lower);
+  const tradeWord = /\b(scalping|trading|trader|profit|loss|stop|tp|sl|entry|exit|leverage|long|short|sinyal|signal|modal)\b/i.test(lower);
   const marketMoveWord = /\b(naik|turun|gainers?|losers?|market|pasar|kondisi|prospek|bagus|jelek|rekomendasi|apa yang)\b/i.test(lower);
-  if (cryptoWord && marketMoveWord) {
+  if (cryptoWord && (marketMoveWord || tradeWord)) {
     return { kind: 'crypto_market', topic };
   }
 

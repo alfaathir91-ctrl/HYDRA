@@ -52,6 +52,15 @@ describe('classifyDiscussQuestion', () => {
     expect(classifyDiscussQuestion('di kondisi market koin apa yang naik')).toMatchObject({ kind: 'crypto_market' });
   });
 
+  it('keeps crypto context when a rupiah amount is mentioned (scalping)', () => {
+    expect(
+      classifyDiscussQuestion(
+        'aku akan menchalenge kamu dengan memberi modal 50k rupiah untuk kamu bereksperimen carikan koin untuk scalping dengan probabilitas terbesar untuk profit, berikan stop loss dan tp nya juga',
+      ),
+    ).toMatchObject({ kind: 'crypto_market' });
+    expect(classifyDiscussQuestion('modal 50k rupiah buat trading kripto')).toMatchObject({ kind: 'crypto_market' });
+  });
+
   it('routes specific assets and aliases', () => {
     expect(classifyDiscussQuestion('bagaimana prospek BBCA?')).toMatchObject({ kind: 'asset', query: 'BBCA.JK' });
     expect(classifyDiscussQuestion('harga bitcoin hari ini')).toMatchObject({ kind: 'asset', query: 'bitcoin' });

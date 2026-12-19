@@ -331,13 +331,25 @@ export function validateNumericInFactSheet(
 /** Check 6: PII detection (phone/email patterns) */
 export function validatePII(draft: string): Violation[] {
   const violations: Violation[] = [];
-  const phonePattern = /(\+62|0)[0-9]{2,3}[0-9]{6,10}/g;
+  // Bentuk nomor Indonesia yang wajar (mobile 08xx / area code 02x-09x) dengan
+  // batas digit, agar angka panjang seperti "$1,0000000000" tidak dianggap PII.
+  const phonePattern = /(?<![\d.,])(?:\+62|62|0)8[1-9][0-9]{6,10}(?!\d)|(?<![\d.,])0[2-9][0-9]{6,10}(?!\d)/g;
   const emailPattern = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
-  if (phonePattern.test(draft)) {
-    violations.push({ code: 'PII', severity: 'block', hint: 'Hapus nomor telepon dari output.' });
+  const phone = phonePattern.exec(draft);
+  if (phone) {
+    // Konteks digit-dimasking untuk diagnostik, tanpa membocorkan nomornya.
+    const start = Math.max(0, phone.index - 16);
+    const end = Math.min(draft.length, phone.index + phone[0].length + 16);
+    const context = draft.slice(start, end).replace(/[0-9]/g, '#');
+    violations.push({
+      code: 'PII',
+      severity: 'block',
+      match: `phone(${phone[0].length}):…${context}…`,
+      hint: 'Hapus nomor telepon dari output.',
+    });
   }
-  if (emailPattern.test(draft)) {
-    violations.push({ code: 'PII', severity: 'block', hint: 'Hapus alamat email dari output.' });
+  if (emailPattern.exec(draft)) {
+    violations.push({ code: 'PII', severity: 'block', match: 'email', hint: 'Hapus alamat email dari output.' });
   }
   return violations;
 }
