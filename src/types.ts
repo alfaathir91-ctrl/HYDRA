@@ -17,6 +17,8 @@ export interface Env {
   LLM_GLOBAL_DAILY_CALLS?: string;
   /** Hanya untuk development lokal: izinkan webhook tanpa secret. */
   ALLOW_INSECURE_WEBHOOK?: string;
+  /** Opsional: API key Twelve Data untuk sumber harga pembanding. */
+  TWELVE_DATA_API_KEY?: string;
 }
 
 export type Role = 'owner' | 'trusted';

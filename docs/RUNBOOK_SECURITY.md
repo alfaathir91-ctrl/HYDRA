@@ -23,6 +23,7 @@ pengguna yang di-allowlist.
 | `OWNER_TELEGRAM_ID` | Ya | ID owner (satu-satunya role owner) | `npx wrangler secret put OWNER_TELEGRAM_ID` |
 | `GEMINI_API_KEY` | Opsional | Fallback/narasi LLM Gemini | `npx wrangler secret put GEMINI_API_KEY` |
 | `GROQ_API_KEY` | Opsional | LLM utama Groq | `npx wrangler secret put GROQ_API_KEY` |
+| `TWELVE_DATA_API_KEY` | Opsional | Sumber harga pembanding kedua (tanpa key memakai Stooq) | `npx wrangler secret put TWELVE_DATA_API_KEY` |
 | `CLOUDFLARE_API_TOKEN` | CI | Backup workflow (least privilege D1) | GitHub Actions secret |
 | `CLOUDFLARE_ACCOUNT_ID` | CI | Backup workflow | GitHub Actions secret |
 

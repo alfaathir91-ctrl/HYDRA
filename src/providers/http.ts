@@ -1,5 +1,5 @@
 import type { ProviderRequest, ProviderResponse } from './types';
-import type { DataEnvelope, Freshness, QualityFlag } from '../types';
+import type { DataEnvelope, Env, Freshness, QualityFlag } from '../types';
 import { getCache, setCache } from '../cache/store';
 import { log } from '../lib/logger';
 
@@ -11,6 +11,7 @@ const PROVIDER_BASE_URLS: Record<string, string[]> = {
   'coinpaprika': ['api.coinpaprika.com'],
   'gdelt': ['api.gdeltproject.org'],
   'googlenews': ['news.google.com'],
+  'twelvedata': ['api.twelvedata.com'],
 };
 
 interface CachedProvider {
@@ -121,7 +122,18 @@ function shouldTripBreaker(error: string): boolean {
   return true; // timeout / network / unknown
 }
 
-function buildUrl(provider: string, capability: string, req: ProviderRequest): string | undefined {
+/** Symbol Yahoo → Twelve Data (mis. BBCA.JK → BBCA:JK, AAPL tetap AAPL). */
+export function toTwelveDataSymbol(symbol: string): string {
+  const s = symbol.trim().toUpperCase();
+  return s.endsWith('.JK') ? `${s.slice(0, -3)}:JK` : s;
+}
+
+function buildUrl(
+  provider: string,
+  capability: string,
+  req: ProviderRequest,
+  environment?: Env,
+): string | undefined {
   const baseUrl = PROVIDER_BASE_URLS[provider]?.[0];
   if (!baseUrl) return undefined;
 
@@ -166,6 +178,12 @@ function buildUrl(provider: string, capability: string, req: ProviderRequest): s
     case 'googlenews': {
       const query = encodeURIComponent(req.param ?? req.symbol ?? '');
       return `https://${baseUrl}/rss/search?q=${query}&hl=id&gl=ID&ceid=ID:id`;
+    }
+    case 'twelvedata': {
+      const key = typeof environment?.TWELVE_DATA_API_KEY === 'string' ? environment.TWELVE_DATA_API_KEY : '';
+      if (!key) return undefined;
+      const symbol = toTwelveDataSymbol(req.symbol);
+      return `https://${baseUrl}/price?symbol=${encodeURIComponent(symbol)}&apikey=${encodeURIComponent(key)}`;
     }
     default:
       return undefined;
@@ -235,7 +253,7 @@ export async function fetchProvider<T = unknown>(
 ): Promise<ProviderResponse<T>> {
   const provider = providerId || 'yahoo';
   const db = (ctx?.env?.DB ?? ctx?.env?.env?.DB) as D1Database | undefined;
-  const url = buildUrl(provider, capability, req);
+  const url = buildUrl(provider, capability, req, ctx?.env as Env | undefined);
   if (!url) {
     return { envelope: createErrorEnvelope(provider, capability, 'provider_not_configured') };
   }
@@ -276,7 +294,7 @@ export async function fetchProvider<T = unknown>(
 
   const timeoutMs = Math.min(Math.max(req.timeoutMs ?? 5000, 500), 12000);
   const maxAttempts = Math.min(Math.max(req.maxAttempts ?? 2, 1), 3);
-  const isXml = provider === 'googlenews';
+  const textResponse = provider === 'googlenews';
   let lastError = 'network_error';
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -285,7 +303,7 @@ export async function fetchProvider<T = unknown>(
         method: 'GET',
         headers: {
           'User-Agent': 'HYDRA/1.0 (private-research-bot)',
-          'Accept': isXml
+          'Accept': textResponse
             ? 'application/rss+xml, application/xml;q=0.9, text/xml;q=0.8'
             : 'application/json',
         },
@@ -301,7 +319,7 @@ export async function fetchProvider<T = unknown>(
         break;
       }
 
-      const data = (isXml ? await res.text() : await res.json()) as T;
+      const data = (textResponse ? await res.text() : await res.json()) as T;
       const now = new Date().toISOString();
       const envelope: DataEnvelope<T> = {
         data,

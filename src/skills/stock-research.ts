@@ -2,7 +2,14 @@ import type { FactSheet, DataEnvelope, SourceRef } from '../types';
 import { nowIso } from '../lib/time';
 import { computeChartMetrics } from '../analytics/chart-metrics';
 import { fetchYahooChart } from './yahoo-chart';
+import { fetchSecondaryQuote } from './secondary-quote';
+import type { SecondaryQuote } from './secondary-quote';
 import type { Env } from '../types';
+
+/** Format angka sederhana yang deterministik untuk teks batasan. */
+function formatPlain(n: number): string {
+  return String(Math.round(n * 100) / 100);
+}
 
 /**
  * Skill: stock-research
@@ -89,6 +96,43 @@ export async function runStockResearch(
       text: `Provider gagal; memakai data cache terakhir (diambil ${data.fetchedAt}).`,
     });
     factSheet.failedProviders.push('yahoo:chart');
+  }
+
+  // Cross-check sumber kedua (Stooq/Twelve Data): hanya menandai konflik,
+  // angka utama tetap deterministik dari Yahoo.
+  if (typeof data.price === 'number' && data.price > 0) {
+    const secondary = await fetchSecondaryQuote(env, normalized).catch<SecondaryQuote>(() => ({
+      source: 'twelvedata',
+      error: 'unavailable',
+    }));
+    const label = 'Twelve Data';
+    if (typeof secondary.price === 'number') {
+      const fetchedAt = nowIso();
+      factSheet.sources.push({
+        id: factSheet.sources.length + 1,
+        name: `${label} (pembanding, tidak resmi)`,
+        asOf: fetchedAt,
+        fetchedAt,
+        freshness: 'delayed',
+        quality: ['unofficial'],
+      });
+      const diffPct = (Math.abs(data.price - secondary.price) / data.price) * 100;
+      if (diffPct > 2) {
+        factSheet.limitations.push({
+          code: 'DATA_CONFLICT',
+          text: `Harga beda antar sumber: Yahoo ${formatPlain(data.price)} vs ${label} ${formatPlain(secondary.price)} (${formatPlain(diffPct)}%); verifikasi ke bursa.`,
+        });
+      }
+    } else {
+      // Tanpa API key sumber kedua, fitur memang nonaktif: jangan beri noise.
+      if (secondary.error !== 'not_configured') {
+        factSheet.failedProviders.push(`${secondary.source}:quote`);
+        factSheet.limitations.push({
+          code: 'SECONDARY_UNAVAILABLE',
+          text: `Sumber pembanding (Twelve Data) tidak tersedia untuk ${normalized}; harga hanya dari Yahoo.`,
+        });
+      }
+    }
   }
 
   return {
