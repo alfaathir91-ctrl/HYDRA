@@ -1,6 +1,6 @@
 import type { Env } from '../types';
 import { log } from '../lib/logger';
-import { chunkMessage } from './format';
+import { chunkMessage, htmlToPlainText } from './format';
 
 export interface SendOptions {
   parseMode?: 'HTML';
@@ -55,6 +55,15 @@ export class TelegramClient {
         if ((res.status === 429 || res.status >= 500) && attempt === 0) {
           await this.sleep(1000);
           continue;
+        }
+        if (res.status === 400 && options.parseMode) {
+          // Telegram menolak HTML (mis. entitas rusak): kirim ulang sebagai teks
+          // biasa sekali, supaya pesan tidak hilang ke outbox.
+          log('warn', 'telegram.html_rejected', { status: res.status });
+          return this.sendChunk(chatId, htmlToPlainText(text), {
+            ...options,
+            parseMode: undefined,
+          });
         }
         log('warn', 'telegram.send_failed', { status: res.status });
         return { ok: false, error: `http_${res.status}` };

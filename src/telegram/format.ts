@@ -9,6 +9,22 @@ export function escapeHtml(input: string): string {
   return input.replace(/[&<>]/g, (ch) => HTML_ESCAPES[ch] ?? ch);
 }
 
+/**
+ * Ubah teks HTML Telegram menjadi teks biasa. Dipakai sebagai fallback saat
+ * Telegram menolak parse_mode HTML, supaya pesan tetap sampai (tanpa format).
+ */
+export function htmlToPlainText(input: string): string {
+  return input
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|blockquote)>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0*39;|&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
 export const TELEGRAM_MESSAGE_LIMIT = 4096;
 
 /**
