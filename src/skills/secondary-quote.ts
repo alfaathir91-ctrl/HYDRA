@@ -41,12 +41,15 @@ export async function fetchSecondaryQuote(
 ): Promise<SecondaryQuote> {
   const source: SecondarySource = 'twelvedata';
   if (!env.TWELVE_DATA_API_KEY) return { source, error: 'not_configured' };
+  // exchange ikut masuk cache key agar respons IDX dan non-IDX tidak tertukar.
+  const isIdx = symbol.trim().toUpperCase().endsWith('.JK');
   const res = await fetchProvider<unknown>(
     source,
     'quote',
     {
       symbol,
       assetClass: 'stock',
+      param: isIdx ? 'IDX' : '',
       cacheTtlSeconds: opts.cacheTtlSeconds ?? 300,
       // Best-effort: jangan menambah latensi besar ke jalur utama.
       timeoutMs: opts.timeoutMs ?? 2500,

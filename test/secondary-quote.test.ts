@@ -17,7 +17,7 @@ afterEach(() => {
 
 describe('secondary quote (Twelve Data)', () => {
   it('maps Yahoo symbols to Twelve Data', () => {
-    expect(toTwelveDataSymbol('BBCA.JK')).toBe('BBCA:JK');
+    expect(toTwelveDataSymbol('BBCA.JK')).toBe('BBCA');
     expect(toTwelveDataSymbol('AAPL')).toBe('AAPL');
     expect(toTwelveDataSymbol('^JKSE')).toBe('^JKSE');
   });
@@ -53,7 +53,8 @@ describe('secondary quote (Twelve Data)', () => {
     expect(result).toEqual({ source: 'twelvedata', price: 5700.5 });
     const url = new URL(urls[0]!);
     expect(url.hostname).toBe('api.twelvedata.com');
-    expect(url.searchParams.get('symbol')).toBe('BBCA:JK');
+    expect(url.searchParams.get('symbol')).toBe('BBCA');
+    expect(url.searchParams.get('exchange')).toBe('IDX');
     expect(url.searchParams.get('apikey')).toBe(KEY);
   });
 

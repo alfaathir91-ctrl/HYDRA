@@ -122,10 +122,10 @@ function shouldTripBreaker(error: string): boolean {
   return true; // timeout / network / unknown
 }
 
-/** Symbol Yahoo → Twelve Data (mis. BBCA.JK → BBCA:JK, AAPL tetap AAPL). */
+/** Symbol Yahoo → Twelve Data (mis. BBCA.JK → BBCA karena IDX memakai ticker polos). */
 export function toTwelveDataSymbol(symbol: string): string {
   const s = symbol.trim().toUpperCase();
-  return s.endsWith('.JK') ? `${s.slice(0, -3)}:JK` : s;
+  return s.endsWith('.JK') ? s.slice(0, -3) : s;
 }
 
 function buildUrl(
@@ -182,8 +182,10 @@ function buildUrl(
     case 'twelvedata': {
       const key = typeof environment?.TWELVE_DATA_API_KEY === 'string' ? environment.TWELVE_DATA_API_KEY : '';
       if (!key) return undefined;
+      const isIdx = req.symbol.trim().toUpperCase().endsWith('.JK');
       const symbol = toTwelveDataSymbol(req.symbol);
-      return `https://${baseUrl}/price?symbol=${encodeURIComponent(symbol)}&apikey=${encodeURIComponent(key)}`;
+      const exchange = isIdx ? '&exchange=IDX' : '';
+      return `https://${baseUrl}/price?symbol=${encodeURIComponent(symbol)}${exchange}&apikey=${encodeURIComponent(key)}`;
     }
     default:
       return undefined;
